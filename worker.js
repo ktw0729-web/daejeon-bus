@@ -99,7 +99,8 @@ export default {
         if (!env.DATA_GO_KR_KEY) return json({ error: "DATA_GO_KR_KEY 미설정" }, 500, c);
         const r = TAGO_ROUTES[p];
         const q = new URLSearchParams({ serviceKey: env.DATA_GO_KR_KEY, _type: "json", numOfRows: "50", pageNo: "1" });
-        if (r.city) q.set("cityCode", CITY);
+        // 대전 경계의 세종(12) 정류장도 섞여 나오므로 cityCode는 숫자면 받아서 씀
+        if (r.city) q.set("cityCode", /^\d{1,5}$/.test(need("cityCode") || "") ? need("cityCode") : CITY);
         for (const k of r.params) {
           const v = need(k);
           if (!v) return json({ error: `missing ${k}` }, 400, c);

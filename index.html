@@ -165,7 +165,7 @@ function locate() {
 
 async function nearStops(lat, lng) {
   return toArr(await api("/api/stops", { gpsLati: lat, gpsLong: lng }))
-    .map(s => ({ id: s.nodeid, name: s.nodenm, no: s.nodeno, lat: +s.gpslati, lng: +s.gpslong }));
+    .map(s => ({ id: s.nodeid, name: s.nodenm, no: s.nodeno, city: s.citycode || 25, lat: +s.gpslati, lng: +s.gpslong }));
 }
 
 // ===== 주변 정류장 =====
@@ -198,21 +198,21 @@ async function showArrivals(stop) {
 }
 async function renderArrivals(stop) {
   try {
-    const list = toArr(await api("/api/arrivals", { nodeId: stop.id })).sort((a, b) => a.arrtime - b.arrtime);
+    const list = toArr(await api("/api/arrivals", { nodeId: stop.id, cityCode: stop.city })).sort((a, b) => a.arrtime - b.arrtime);
     $("arrivals").innerHTML = list.length ? "" : "도착 예정 버스가 없습니다.";
     list.forEach(a => {
       const d = document.createElement("div"); d.className = "row";
       d.innerHTML = `<span><span class="badge">${esc(a.routeno)}</span><b>${fmtArr(+a.arrtime)}</b> <span class="muted">${esc(a.arrprevstationcnt)}정류장 전</span></span>`;
       const b = document.createElement("button"); b.className = "sub sm"; b.textContent = "버스 위치";
-      b.onclick = () => showBuses(a.routeid, a.routeno); d.appendChild(b); $("arrivals").appendChild(d);
+      b.onclick = () => showBuses(a.routeid, a.routeno, stop.city); d.appendChild(b); $("arrivals").appendChild(d);
     });
   } catch (e) { $("arrivals").textContent = "오류: " + e.message; }
 }
 $("refresh").onclick = () => curStop && renderArrivals(curStop);
 
-async function showBuses(routeId, routeNo) {
+async function showBuses(routeId, routeNo, city = 25) {
   try {
-    const buses = toArr(await api("/api/buslocs", { routeId }))
+    const buses = toArr(await api("/api/buslocs", { routeId, cityCode: city }))
       .map(b => ({ route: b.routenm || routeNo, plate: b.vehicleno, lat: +b.gpslati, lng: +b.gpslong }));
     if (!buses.length) return alert(`${routeNo}번: 운행 중인 버스 위치 정보가 없습니다.`);
     MapView.setBuses(buses);
@@ -293,7 +293,7 @@ async function liveForStep(step, elId) {
     const stop = cands.find(c => norm(c.name) === want) || cands.find(c => want && (norm(c.name).includes(want) || want.includes(norm(c.name)))) || cands[0];
     if (!stop) throw new Error("TAGO 정류장 매칭 실패");
     const names = (sp.vehicles || []).map(v => norm(v.name));
-    const arr = toArr(await api("/api/arrivals", { nodeId: stop.id }))
+    const arr = toArr(await api("/api/arrivals", { nodeId: stop.id, cityCode: stop.city }))
       .filter(a => names.some(n => n && (norm(a.routeno) === n || norm(a.routeno).startsWith(n) || n.startsWith(norm(a.routeno)))))
       .sort((a, b) => a.arrtime - b.arrtime);
     if (!el()) return;
@@ -301,7 +301,7 @@ async function liveForStep(step, elId) {
     el().innerHTML = `${esc(stop.name)}: ` + arr.slice(0, 3).map(a =>
       `<span class="badge">${esc(a.routeno)}</span>${fmtArr(+a.arrtime)}(${esc(a.arrprevstationcnt)}전)`).join(" ") +
       ` <button class="sub sm" data-rid="${esc(arr[0].routeid)}" data-rno="${esc(arr[0].routeno)}">버스 위치</button>`;
-    el().querySelector("button").onclick = ev => { ev.stopPropagation(); showBuses(ev.target.dataset.rid, ev.target.dataset.rno); };
+    el().querySelector("button").onclick = ev => { ev.stopPropagation(); showBuses(ev.target.dataset.rid, ev.target.dataset.rno, stop.city); };
   } catch (e) { if (el()) el().innerHTML = `<span class="muted">실시간 정보 없음 (${esc(e.message)})</span>`; }
 }
 
