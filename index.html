@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#2563eb">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="대전 버스">
+<title>대전 버스</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,"Malgun Gothic","Apple SD Gothic Neo",sans-serif;font-size:15px;color:#1a1a1a;background:#f4f5f7}
+  #map{height:40vh;width:100%}
+  #panel{padding:12px;max-width:720px;margin:0 auto}
+  .card{background:#fff;border-radius:12px;padding:12px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+  h2{font-size:15px;margin:0 0 8px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  input{width:100%;padding:10px;border:1px solid #ccd;border-radius:8px;font-size:16px;margin-bottom:6px}
+  .btns{display:flex;gap:6px;flex-wrap:wrap}
+  button{padding:9px 12px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:14px;cursor:pointer}
+  button.sub{background:#e5e7eb;color:#222}
+  button.sm{padding:5px 9px;font-size:13px}
+  .row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-top:1px solid #eee;gap:8px}
+  .row:first-child{border-top:0}
+  .muted{color:#667;font-size:13px;font-weight:normal}
+  .badge{display:inline-block;background:#2563eb;color:#fff;border-radius:6px;padding:1px 7px;font-size:13px;margin-right:4px}
+  .badge.SUBWAY{background:#16a34a}
+  .badge.WALKING{background:#9ca3af}
+  .mock{background:#fff7d6;color:#7a5b00;padding:8px 12px;font-size:13px;text-align:center}
+  .route{border:1px solid #e5e7eb;border-radius:10px;padding:10px;margin-top:8px;cursor:pointer}
+  .route.sel{border-color:#2563eb;background:#f0f5ff}
+  .route .top{display:flex;justify-content:space-between;align-items:baseline}
+  .route .time{font-size:18px;font-weight:700}
+  .steps{margin:8px 0 0;padding:0;list-style:none}
+  .steps li{padding:5px 0;border-top:1px dashed #e5e7eb;font-size:14px}
+  .live{color:#dc2626;font-weight:600}
+  a{color:#2563eb}
+</style>
+</head>
+<body>
+<div id="mockbar" class="mock" hidden>데모 데이터입니다. worker 주소를 설정하면 실제 데이터로 바뀝니다.</div>
+<div id="map"></div>
+<div id="panel">
+  <div class="card">
+    <h2>길찾기 <span class="muted">버스 · 지하철</span></h2>
+    <input id="from" placeholder="출발 (비우면 내 위치)" autocomplete="off">
+    <input id="to" placeholder="도착 (예: 대전역, 유성온천역)" autocomplete="off">
+    <div class="btns">
+      <button id="goRoute">경로 검색</button>
+      <button class="sub" id="goMe">내 위치 · 주변 정류장</button>
+    </div>
+    <div id="routeOut" style="margin-top:8px"></div>
+  </div>
+  <div class="card"><h2>주변 정류장</h2><div id="stops" class="muted">'내 위치' 버튼을 누르세요.</div></div>
+  <div class="card"><h2><span>도착 정보 <span id="stopName" class="muted"></span></span><button class="sub sm" id="refresh" hidden>새로고침</button></h2><div id="arrivals" class="muted">정류장을 선택하세요.</div></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// ===== 설정 =====
+const CONFIG = {
+  WORKER_URL: "https://daejeon-bus.ktw0729.workers.dev", // 예: "https://daejeon-bus.<내계정>.workers.dev" (비우면 데모 모드)
+  CENTER: [36.3504, 127.3845], // 대전시청 부근
+};
+// 주소 뒤에 ?worker=https://... 를 붙이면 그 주소를 기억해서 씀 (테스트용)
+const qsWorker = new URLSearchParams(location.search).get("worker");
+if (qsWorker) localStorage.setItem("workerUrl", qsWorker);
+const WORKER = (CONFIG.WORKER_URL || localStorage.getItem("workerUrl") || "").replace(/\/$/, "");
+const MOCK = !WORKER;
+if (MOCK) document.getElementById("mockbar").hidden = false;
+
+// ===== 지도 (Leaflet + OpenStreetMap). 카카오맵으로 바꾸려면 이 객체만 교체 =====
+const MapView = (() => {
+  const map = L.map("map").setView(CONFIG.CENTER, 15);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19, attribution: "© OpenStreetMap"
+  }).addTo(map);
+  const layers = { me: L.layerGroup().addTo(map), stops: L.layerGroup().addTo(map),
+                   buses: L.layerGroup().addTo(map), path: L.layerGroup().addTo(map) };
+  const color = { BUS: "#2563eb", SUBWAY: "#16a34a", WALKING: "#9ca3af" };
+  return {
+    setMe(lat, lng) { layers.me.clearLayers(); L.circleMarker([lat, lng], { radius: 8, color: "#2563eb", fillOpacity: .8 }).addTo(layers.me); map.setView([lat, lng], 16); },
+    setStops(list, onClick) {
+      layers.stops.clearLayers();
+      list.forEach(s => L.marker([s.lat, s.lng]).addTo(layers.stops).bindTooltip(s.name).on("click", () => onClick(s)));
+    },
+    setBuses(list) {
+      layers.buses.clearLayers();
+      list.forEach(b => L.circleMarker([b.lat, b.lng], { radius: 7, color: "#dc2626", fillOpacity: .9 })
+        .addTo(layers.buses).bindTooltip(`${b.route}번 ${b.plate || ""}`, { permanent: true, direction: "top" }));
+      if (list.length) map.fitBounds(L.latLngBounds(list.map(b => [b.lat, b.lng])).pad(0.3));
+    },
+    drawSteps(steps) {
+      layers.path.clearLayers();
+      const all = [];
+      steps.forEach(s => {
+        const pts = (s.path?.points || []).map(([x, y]) => [y, x]);
+        if (!pts.length) return;
+        all.push(...pts);
+        L.polyline(pts, { color: color[s.properties?.type] || "#2563eb", weight: 5, opacity: .85,
+          dashArray: s.properties?.type === "WALKING" ? "4 8" : null }).addTo(layers.path);
+      });
+      if (all.length) map.fitBounds(L.latLngBounds(all).pad(0.15));
+    },
+  };
+})();
+
+// ===== API 호출 =====
+const toArr = j => { const it = j?.response?.body?.items?.item; return !it ? [] : Array.isArray(it) ? it : [it]; };
+async function api(path, params = {}) {
+  if (MOCK) return mock(path, params);
+  const u = new URL(WORKER + path);
+  Object.entries(params).forEach(([k, v]) => u.searchParams.set(k, v));
+  const r = await fetch(u);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || j.msg || j.message || `${path} ${r.status}`);
+  const head = j?.response?.header;
+  if (head && head.resultCode && head.resultCode !== "00") throw new Error(`TAGO ${head.resultCode} ${head.resultMsg}`);
+  return j;
+}
+
+// ===== 데모 데이터 =====
+function mock(path) {
+  const wrap = items => ({ response: { header: { resultCode: "00" }, body: { items: { item: items } } } });
+  if (path === "/api/stops") return wrap([
+    { nodeid: "DJB8001", nodenm: "대전시청(데모)", gpslati: 36.3512, gpslong: 127.3850, nodeno: "10001" },
+    { nodeid: "DJB8002", nodenm: "둔산동(데모)", gpslati: 36.3490, gpslong: 127.3820, nodeno: "10002" }]);
+  if (path === "/api/arrivals") return wrap([
+    { routeno: "102", routeid: "DJB-102", arrtime: 180, arrprevstationcnt: 2, nodenm: "대전시청(데모)" },
+    { routeno: "618", routeid: "DJB-618", arrtime: 420, arrprevstationcnt: 5, nodenm: "대전시청(데모)" }]);
+  if (path === "/api/buslocs") return wrap([
+    { routenm: "102", gpslati: 36.3535, gpslong: 127.3880, vehicleno: "데모1234" },
+    { routenm: "102", gpslati: 36.3560, gpslong: 127.3900, vehicleno: "데모5678" }]);
+  if (path === "/api/geocode") return { documents: [{ place_name: "대전역(데모)", x: "127.4344", y: "36.3315" }] };
+  if (path === "/api/route") return { status: "OK", properties: { total: 1, landingURL: "https://map.kakao.com" }, routes: [
+    { properties: { type: "BUS", totalDistance: 6100, totalTime: 1680, transfers: 0, fare: { value: 1500 } },
+      steps: [
+        { properties: { type: "WALKING", guidance: "도보", distance: 120, time: 100 }, path: { points: [[127.3845, 36.3504], [127.3850, 36.3512]] } },
+        { properties: { type: "BUS", guidance: "간선 102 (대전시청 > 대전역)", distance: 5900, time: 1500,
+            stops: [{ name: "대전시청(데모)" }, { name: "대전역(데모)" }], vehicles: [{ name: "102", type: "간선" }] },
+          path: { points: [[127.3850, 36.3512], [127.41, 36.34], [127.4344, 36.3315]] } }] }] };
+  return {};
+}
+
+// ===== 공통 =====
+let me = null, curStop = null, refreshTimer = null;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtArr = s => s < 60 ? "곧 도착" : Math.round(s / 60) + "분";
+const fmtMin = s => { const m = Math.round(s / 60); return m >= 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분` : `${m}분`; };
+const typeKo = { BUS: "버스", SUBWAY: "지하철", BUS_AND_SUBWAY: "버스+지하철", WALKING: "도보" };
+const norm = s => String(s || "").replace(/\(.*?\)|[\s.·,\-]/g, "");
+const dist = (a, b) => Math.hypot((a.lat - b.lat) * 111000, (a.lng - b.lng) * 89000);
+
+function locate() {
+  return new Promise((res, rej) => {
+    if (MOCK) return res({ lat: CONFIG.CENTER[0], lng: CONFIG.CENTER[1] });
+    if (!navigator.geolocation) return rej(new Error("이 브라우저는 위치 기능이 없습니다"));
+    navigator.geolocation.getCurrentPosition(
+      p => res({ lat: p.coords.latitude, lng: p.coords.longitude }),
+      () => rej(new Error("위치 권한이 필요합니다")), { enableHighAccuracy: true, timeout: 10000 });
+  });
+}
+
+async function nearStops(lat, lng) {
+  return toArr(await api("/api/stops", { gpsLati: lat, gpsLong: lng }))
+    .map(s => ({ id: s.nodeid, name: s.nodenm, no: s.nodeno, lat: +s.gpslati, lng: +s.gpslong }));
+}
+
+// ===== 주변 정류장 =====
+async function loadStops() {
+  $("stops").textContent = "위치 확인 중...";
+  try {
+    me = await locate();
+    MapView.setMe(me.lat, me.lng);
+    const stops = (await nearStops(me.lat, me.lng)).sort((a, b) => dist(a, me) - dist(b, me));
+    MapView.setStops(stops, showArrivals);
+    $("stops").innerHTML = stops.length ? "" : "근처 정류장이 없습니다.";
+    stops.forEach(s => {
+      const d = document.createElement("div"); d.className = "row";
+      d.innerHTML = `<span>${esc(s.name)} <span class="muted">${esc(s.no || "")} · ${Math.round(dist(s, me))}m</span></span>`;
+      const b = document.createElement("button"); b.className = "sub sm"; b.textContent = "도착정보";
+      b.onclick = () => showArrivals(s); d.appendChild(b); $("stops").appendChild(d);
+    });
+  } catch (e) { $("stops").textContent = "오류: " + e.message; }
+}
+
+// ===== 도착 정보 =====
+async function showArrivals(stop) {
+  curStop = stop;
+  $("stopName").textContent = "· " + stop.name;
+  $("refresh").hidden = false;
+  $("arrivals").textContent = "불러오는 중...";
+  clearInterval(refreshTimer);
+  refreshTimer = setInterval(() => curStop === stop && renderArrivals(stop), 30000);
+  await renderArrivals(stop);
+}
+async function renderArrivals(stop) {
+  try {
+    const list = toArr(await api("/api/arrivals", { nodeId: stop.id })).sort((a, b) => a.arrtime - b.arrtime);
+    $("arrivals").innerHTML = list.length ? "" : "도착 예정 버스가 없습니다.";
+    list.forEach(a => {
+      const d = document.createElement("div"); d.className = "row";
+      d.innerHTML = `<span><span class="badge">${esc(a.routeno)}</span><b>${fmtArr(+a.arrtime)}</b> <span class="muted">${esc(a.arrprevstationcnt)}정류장 전</span></span>`;
+      const b = document.createElement("button"); b.className = "sub sm"; b.textContent = "버스 위치";
+      b.onclick = () => showBuses(a.routeid, a.routeno); d.appendChild(b); $("arrivals").appendChild(d);
+    });
+  } catch (e) { $("arrivals").textContent = "오류: " + e.message; }
+}
+$("refresh").onclick = () => curStop && renderArrivals(curStop);
+
+async function showBuses(routeId, routeNo) {
+  try {
+    const buses = toArr(await api("/api/buslocs", { routeId }))
+      .map(b => ({ route: b.routenm || routeNo, plate: b.vehicleno, lat: +b.gpslati, lng: +b.gpslong }));
+    if (!buses.length) return alert(`${routeNo}번: 운행 중인 버스 위치 정보가 없습니다.`);
+    MapView.setBuses(buses);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  } catch (e) { alert("버스 위치 오류: " + e.message); }
+}
+
+// ===== 길찾기 =====
+async function geocode(text) {
+  const j = await api("/api/geocode", { q: text });
+  const d = j.documents?.[0];
+  if (!d) throw new Error(`"${text}" 장소를 찾지 못했습니다`);
+  return { lat: +d.y, lng: +d.x, name: d.place_name };
+}
+
+const STATUS_MSG = { STARTNODES_NULL: "출발지 근처에 정류장이 없습니다", ENDNODES_NULL: "도착지 근처에 정류장이 없습니다",
+  EQUAL_POINTS: "출발지와 도착지가 같습니다", INVALID_REQUEST: "잘못된 요청입니다", NO_RESULTS: "대중교통 경로가 없습니다" };
+
+let lastRoutes = [];
+async function searchRoute() {
+  $("routeOut").innerHTML = '<span class="muted">검색 중...</span>';
+  try {
+    const toText = $("to").value.trim();
+    if (!toText) throw new Error("도착지를 입력하세요");
+    const fromText = $("from").value.trim();
+    const from = fromText ? await geocode(fromText) : { ...(me || await locate()), name: "내 위치" };
+    const to = await geocode(toText);
+    const res = await api("/api/route", { start_x: from.lng, start_y: from.lat, end_x: to.lng, end_y: to.lat, s_name: from.name, e_name: to.name });
+    if (res.status !== "OK") throw new Error(STATUS_MSG[res.status] || res.msg || res.status || "경로 조회 실패");
+    lastRoutes = (res.routes || []).slice().sort((a, b) => a.properties.totalTime - b.properties.totalTime).slice(0, 6);
+    const head = `<div><b>${esc(from.name)} → ${esc(to.name)}</b> <span class="muted">${lastRoutes.length}개 경로</span>` +
+      (res.properties?.landingURL ? ` · <a href="${esc(res.properties.landingURL)}" target="_blank" rel="noopener">카카오맵에서 보기</a>` : "") + "</div>";
+    $("routeOut").innerHTML = head + lastRoutes.map((r, i) => routeCard(r, i)).join("");
+    document.querySelectorAll(".route").forEach(el => el.onclick = () => selectRoute(+el.dataset.i));
+    if (lastRoutes.length) selectRoute(0);
+  } catch (e) { $("routeOut").innerHTML = `<span class="muted">오류: ${esc(e.message)}</span>`; }
+}
+
+function routeCard(r, i) {
+  const p = r.properties;
+  const legs = r.steps.filter(s => s.properties.type !== "WALKING")
+    .map(s => `<span class="badge ${s.properties.type}">${esc((s.properties.vehicles || []).map(v => v.name).slice(0, 3).join("/") || typeKo[s.properties.type])}</span>`).join("→ ");
+  const fare = p.fare?.value ?? p.fare?.min;
+  return `<div class="route" data-i="${i}">
+    <div class="top"><span class="time">${fmtMin(p.totalTime)}</span>
+      <span class="muted">${typeKo[p.type] || p.type} · 환승 ${p.transfers}회${fare ? ` · ${fare.toLocaleString()}원` : ""} · ${(p.totalDistance / 1000).toFixed(1)}km</span></div>
+    <div style="margin-top:4px">${legs}</div>
+    <ul class="steps" id="steps${i}" hidden></ul></div>`;
+}
+
+async function selectRoute(i) {
+  const r = lastRoutes[i];
+  document.querySelectorAll(".route").forEach(el => el.classList.toggle("sel", +el.dataset.i === i));
+  document.querySelectorAll(".steps").forEach(el => el.hidden = el.id !== "steps" + i);
+  MapView.drawSteps(r.steps);
+  const ul = $("steps" + i);
+  ul.innerHTML = r.steps.map((s, k) => {
+    const sp = s.properties;
+    const stops = sp.stops || [];
+    const extra = sp.type === "WALKING" ? `${sp.distance}m`
+      : `${stops.length ? esc(stops[0].name) + " 승차 → " + esc(stops[stops.length - 1].name) + " 하차" : ""} · ${Math.max(stops.length - 1, 0)}정거장`;
+    return `<li><span class="badge ${sp.type}">${typeKo[sp.type] || sp.type}</span>${esc(sp.guidance || "")} <span class="muted">${fmtMin(sp.time)} · ${extra}</span>
+      ${sp.type === "BUS" ? `<div class="live" id="live${i}_${k}">실시간 도착 확인 중...</div>` : ""}</li>`;
+  }).join("");
+  // 버스 구간마다 승차 정류장의 실시간 도착정보 붙이기 (TAGO)
+  r.steps.forEach((s, k) => s.properties.type === "BUS" && liveForStep(s, `live${i}_${k}`));
+}
+
+async function liveForStep(step, elId) {
+  const el = () => $(elId);
+  try {
+    const sp = step.properties;
+    const [x, y] = step.path?.points?.[0] || [];
+    if (!x) throw new Error("정류장 좌표 없음");
+    const board = { lat: y, lng: x };
+    const cands = (await nearStops(board.lat, board.lng)).sort((a, b) => dist(a, board) - dist(b, board));
+    const want = norm(sp.stops?.[0]?.name);
+    const stop = cands.find(c => norm(c.name) === want) || cands.find(c => want && (norm(c.name).includes(want) || want.includes(norm(c.name)))) || cands[0];
+    if (!stop) throw new Error("TAGO 정류장 매칭 실패");
+    const names = (sp.vehicles || []).map(v => norm(v.name));
+    const arr = toArr(await api("/api/arrivals", { nodeId: stop.id }))
+      .filter(a => names.some(n => n && (norm(a.routeno) === n || norm(a.routeno).startsWith(n) || n.startsWith(norm(a.routeno)))))
+      .sort((a, b) => a.arrtime - b.arrtime);
+    if (!el()) return;
+    if (!arr.length) { el().innerHTML = `<span class="muted">${esc(stop.name)}: 곧 도착하는 해당 버스 없음</span>`; return; }
+    el().innerHTML = `${esc(stop.name)}: ` + arr.slice(0, 3).map(a =>
+      `<span class="badge">${esc(a.routeno)}</span>${fmtArr(+a.arrtime)}(${esc(a.arrprevstationcnt)}전)`).join(" ") +
+      ` <button class="sub sm" data-rid="${esc(arr[0].routeid)}" data-rno="${esc(arr[0].routeno)}">버스 위치</button>`;
+    el().querySelector("button").onclick = ev => { ev.stopPropagation(); showBuses(ev.target.dataset.rid, ev.target.dataset.rno); };
+  } catch (e) { if (el()) el().innerHTML = `<span class="muted">실시간 정보 없음 (${esc(e.message)})</span>`; }
+}
+
+$("goMe").onclick = loadStops;
+$("goRoute").onclick = searchRoute;
+$("to").addEventListener("keydown", e => e.key === "Enter" && searchRoute());
+</script>
+</body>
+</html>
