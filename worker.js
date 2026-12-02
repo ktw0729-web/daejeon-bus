@@ -17,13 +17,13 @@ const TAGO_ROUTES = {
     url: `${TAGO}/ArvlInfoInqireService/getSttnAcctoArvlPrearngeInfoList`,
     params: ["nodeId"],
     city: true,
-    ttl: 15,
+    ttl: 5,
   },
   "/api/buslocs": {
     url: `${TAGO}/BusLcInfoInqireService/getRouteAcctoBusLcList`,
     params: ["routeId"],
     city: true,
-    ttl: 15,
+    ttl: 5,
   },
 };
 

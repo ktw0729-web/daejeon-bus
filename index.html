@@ -46,12 +46,13 @@
     <h2>대전 버스 <span class="muted">실시간 도착 · 버스 위치</span></h2>
     <div class="btns">
       <button id="goMe">내 위치 · 주변 정류장</button>
-      <button class="sub" id="busStop" hidden>버스 위치 자동갱신 끄기</button>
+      <button class="sub" id="busRefresh" hidden>버스 위치 새로고침</button>
+      <button class="sub" id="busStop" hidden>자동갱신 끄기</button>
     </div>
     <div id="busInfo" class="muted" style="margin-top:8px"></div>
   </div>
   <div class="card"><h2>주변 정류장</h2><div id="stops" class="muted">'내 위치' 버튼을 누르세요.</div></div>
-  <div class="card"><h2><span>도착 정보 <span id="stopName" class="muted"></span></span><button class="sub sm" id="refresh" hidden>새로고침</button></h2><div id="arrivals" class="muted">정류장을 선택하세요.</div></div>
+  <div class="card"><h2><span>도착 정보 <span id="stopName" class="muted"></span></span><button class="sub sm" id="refresh" hidden>도착정보 새로고침</button></h2><div id="arrivals" class="muted">정류장을 선택하세요.</div></div>
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -178,7 +179,7 @@ async function showArrivals(stop) {
   $("refresh").hidden = false;
   $("arrivals").textContent = "불러오는 중...";
   clearInterval(refreshTimer);
-  refreshTimer = setInterval(() => curStop === stop && renderArrivals(stop), 30000);
+  refreshTimer = setInterval(() => curStop === stop && renderArrivals(stop), 10000);
   await renderArrivals(stop);
 }
 async function renderArrivals(stop) {
@@ -195,28 +196,37 @@ async function renderArrivals(stop) {
 }
 $("refresh").onclick = () => curStop && renderArrivals(curStop);
 
-let busTimer = null;
+let busTimer = null, curBus = null;
 async function showBuses(routeId, routeNo, city = 25, refresh = false) {
+  curBus = { routeId, routeNo, city };
   try {
     const buses = toArr(await api("/api/buslocs", { routeId, cityCode: city }))
       .map(b => ({ route: b.routenm || routeNo, plate: b.vehicleno, at: b.nodenm, lat: +b.gpslati, lng: +b.gpslong }));
     if (!buses.length) { if (!refresh) alert(`${routeNo}번: 운행 중인 버스 위치 정보가 없습니다.`); return; }
     MapView.setBuses(buses, !refresh);
     const t = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    $("busInfo").innerHTML = `<b>${esc(routeNo)}번</b> 운행 ${buses.length}대 · ${t} 기준 (30초마다 갱신)<br>` +
+    $("busInfo").innerHTML = `<b>${esc(routeNo)}번</b> 운행 ${buses.length}대 · ${t} 기준 (${busTimer || !refresh ? "10초마다 자동 갱신" : "자동갱신 꺼짐"})<br>` +
       buses.map(b => `${esc(b.plate || "")} ${esc(b.at || "")}`).join("<br>");
-    $("busStop").hidden = false;
+    $("busStop").hidden = false; $("busRefresh").hidden = false;
     if (!refresh) {
-      clearInterval(busTimer);
-      busTimer = setInterval(() => showBuses(routeId, routeNo, city, true), 30000);
+      startBusTimer();
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
   } catch (e) { if (!refresh) alert("버스 위치 오류: " + e.message); }
 }
-function stopBusRefresh() { clearInterval(busTimer); busTimer = null; $("busStop").hidden = true; $("busInfo").textContent += " · 자동갱신 꺼짐"; }
+function startBusTimer() {
+  clearInterval(busTimer);
+  busTimer = setInterval(() => curBus && showBuses(curBus.routeId, curBus.routeNo, curBus.city, true), 10000);
+  $("busStop").textContent = "자동갱신 끄기";
+}
+function toggleBusRefresh() {
+  if (busTimer) { clearInterval(busTimer); busTimer = null; $("busStop").textContent = "자동갱신 켜기"; }
+  else if (curBus) { startBusTimer(); showBuses(curBus.routeId, curBus.routeNo, curBus.city, true); }
+}
 
 $("goMe").onclick = loadStops;
-$("busStop").onclick = stopBusRefresh;
+$("busStop").onclick = toggleBusRefresh;
+$("busRefresh").onclick = () => curBus && showBuses(curBus.routeId, curBus.routeNo, curBus.city, true);
 </script>
 </body>
 </html>
