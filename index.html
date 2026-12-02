@@ -55,8 +55,8 @@
     </div>
     <div id="busInfo" class="muted" style="margin-top:8px"></div>
   </div>
-  <div class="card"><h2>주변 정류장</h2><div id="stops" class="muted">'내 위치' 버튼을 누르세요.</div></div>
   <div class="card"><h2><span>도착 정보 <span id="stopName" class="muted"></span></span><button class="sub sm" id="refresh" hidden>도착정보 새로고침</button></h2><div id="arrivals" class="muted">정류장을 선택하세요.</div></div>
+  <div class="card"><h2>주변 정류장</h2><div id="stops" class="muted">'내 위치' 버튼을 누르세요.</div></div>
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -98,6 +98,10 @@ const MapView = (() => {
         .addTo(layers.buses).bindTooltip(`${b.route}번 ${plate4(b.plate)}${b.at ? " · " + b.at : ""}`));
       if (fit && list.length && !layers.route.getLayers().length) map.fitBounds(L.latLngBounds(list.map(b => [b.lat, b.lng])).pad(0.3));
     },
+    highlight(s) {
+      layers.me.eachLayer(l => l.options.sel && layers.me.removeLayer(l));
+      L.circleMarker([s.lat, s.lng], { sel: true, radius: 11, color: "#f59e0b", weight: 4, fill: false }).addTo(layers.me).bindTooltip(s.name);
+    },
     setRoute(stops) {
       layers.route.clearLayers();
       if (!stops.length) return;
@@ -105,7 +109,11 @@ const MapView = (() => {
       L.polyline(pts, { color: "#2563eb", weight: 5, opacity: .7 }).addTo(layers.route);
       stops.forEach(s => L.circleMarker([s.lat, s.lng], { radius: 3, color: "#2563eb", weight: 1, fillColor: "#fff", fillOpacity: 1 })
         .addTo(layers.route).bindTooltip(`${s.ord}. ${s.name}`));
-      map.fitBounds(L.latLngBounds(pts).pad(0.05));
+    },
+    fitPoints(pts, maxZoom = 17) {
+      if (!pts.length) return;
+      if (pts.length === 1) map.setView(pts[0], 16);
+      else map.fitBounds(L.latLngBounds(pts).pad(0.25), { maxZoom });
     },
   };
 })();
@@ -141,7 +149,7 @@ function mock(path) {
     { routeno: "102", routeid: "DJB-102", arrtime: 180, arrprevstationcnt: 2, nodenm: "대전시청(데모)" },
     { routeno: "618", routeid: "DJB-618", arrtime: 420, arrprevstationcnt: 5, nodenm: "대전시청(데모)" }]);
   if (path === "/api/routestops") return wrap([
-    { nodeord: 1, nodenm: "대전시청(데모)", gpslati: 36.3512, gpslong: 127.3850 },
+    { nodeid: "DJB8001", nodeord: 1, nodenm: "대전시청(데모)", gpslati: 36.3512, gpslong: 127.3850 },
     { nodeord: 2, nodenm: "둔산동(데모)", gpslati: 36.3535, gpslong: 127.3880 },
     { nodeord: 3, nodenm: "샘머리(데모)", gpslati: 36.3560, gpslong: 127.3900 },
     { nodeord: 4, nodenm: "대전역(데모)", gpslati: 36.3600, gpslong: 127.3960 }]);
@@ -200,6 +208,7 @@ async function showArrivals(stop) {
   $("stopName").textContent = "· " + stop.name;
   $("refresh").hidden = false;
   $("arrivals").textContent = "불러오는 중...";
+  $("arrivals").closest(".card").scrollIntoView({ behavior: "smooth", block: "nearest" });
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => curStop === stop && renderArrivals(stop), 10000);
   await renderArrivals(stop);
@@ -221,12 +230,12 @@ $("refresh").onclick = () => curStop && renderArrivals(curStop);
 let busTimer = null, curBus = null;
 async function showBuses(routeId, routeNo, city = 25, refresh = false) {
   curBus = { routeId, routeNo, city };
-  if (!refresh) loadRoute(routeId, city);
+  if (!refresh) loadRoute(routeId, city).then(stops => focusStop(stops));
   try {
     const buses = toArr(await api("/api/buslocs", { routeId, cityCode: city }))
       .map(b => ({ route: b.routenm || routeNo, plate: b.vehicleno, at: b.nodenm, lat: +b.gpslati, lng: +b.gpslong }));
     if (!buses.length) { if (!refresh) alert(`${routeNo}번: 운행 중인 버스 위치 정보가 없습니다.`); return; }
-    MapView.setBuses(buses, !refresh);
+    MapView.setBuses(buses, false);
     const t = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     $("busInfo").innerHTML = `<b>${esc(routeNo)}번</b> 운행 ${buses.length}대 · ${t} 기준 (${busTimer || !refresh ? "10초마다 자동 갱신" : "자동갱신 꺼짐"})<br>` +
       buses.map(b => `${esc(plate4(b.plate))}${b.at ? " · " + esc(b.at) : ""}`).join("<br>");
@@ -237,14 +246,26 @@ async function showBuses(routeId, routeNo, city = 25, refresh = false) {
     }
   } catch (e) { if (!refresh) alert("버스 위치 오류: " + e.message); }
 }
+// 선택한 정류장과 그 노선의 이전/다음 정거장이 보이게 줌
+function focusStop(stops) {
+  const st = curStop;
+  if (!st) return;
+  let i = stops.findIndex(s => s.id === st.id);
+  if (i < 0 && stops.length) i = stops.reduce((bi, s, k) => dist(s, st) < dist(stops[bi], st) ? k : bi, 0);
+  const pts = i < 0 ? [[st.lat, st.lng]]
+    : [stops[i - 1], stops[i], stops[i + 1]].filter(Boolean).map(s => [s.lat, s.lng]);
+  MapView.fitPoints(pts);
+  MapView.highlight(st);
+}
 const routeCache = {};
 async function loadRoute(routeId, city) {
   try {
     const stops = routeCache[routeId] ||= toArr(await api("/api/routestops", { routeId, cityCode: city }))
-      .map(s => ({ ord: +s.nodeord, name: s.nodenm, lat: +s.gpslati, lng: +s.gpslong }))
+      .map(s => ({ id: s.nodeid, ord: +s.nodeord, name: s.nodenm, lat: +s.gpslati, lng: +s.gpslong }))
       .filter(s => s.lat && s.lng).sort((a, b) => a.ord - b.ord);
     MapView.setRoute(stops);
-  } catch (e) { MapView.setRoute([]); console.warn("노선 경로 오류", e); }
+    return stops;
+  } catch (e) { MapView.setRoute([]); console.warn("노선 경로 오류", e); return []; }
 }
 function startBusTimer() {
   clearInterval(busTimer);
