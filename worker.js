@@ -13,6 +13,27 @@ const TAGO_ROUTES = {
     params: ["gpsLati", "gpsLong"],
     ttl: 3600,
   },
+  "/api/stopsByName": {
+    url: `${TAGO}/BusSttnInfoInqireService/getSttnNoList`,
+    params: ["nodeNm"],
+    city: true,
+    rows: "100",
+    ttl: 86400,
+  },
+  "/api/stopsByNo": {
+    url: `${TAGO}/BusSttnInfoInqireService/getSttnNoList`,
+    params: ["nodeNo"],
+    city: true,
+    rows: "100",
+    ttl: 86400,
+  },
+  "/api/stoproutes": {
+    url: `${TAGO}/BusSttnInfoInqireService/getSttnThrghRouteList`,
+    params: ["nodeid"],
+    city: true,
+    rows: "100",
+    ttl: 86400,
+  },
   "/api/arrivals": {
     url: `${TAGO}/ArvlInfoInqireService/getSttnAcctoArvlPrearngeInfoList`,
     params: ["nodeId"],

@@ -59,8 +59,15 @@
     </div>
     <div id="busInfo" class="muted" style="margin-top:8px"></div>
   </div>
-  <div class="card"><h2><span>도착 정보 <span id="stopName" class="muted"></span></span><button class="sub sm" id="refresh" hidden>도착정보 새로고침</button></h2><div id="arrivals" class="muted">정류장을 선택하세요.</div></div>
-  <div class="card"><h2>주변 정류장</h2><div id="stops" class="muted">'내 위치' 버튼을 누르세요.</div></div>
+  <div class="card"><h2><span>정류장 노선 · 도착 <span id="stopName" class="muted"></span></span><button class="sub sm" id="refresh" hidden>도착정보 새로고침</button></h2><div id="arrivals" class="muted">지도나 목록에서 정류장을 선택하세요.</div></div>
+  <div class="card"><h2><span id="stopsTitle">정류장 찾기</span></h2>
+    <div class="btns" style="flex-wrap:nowrap">
+      <input id="stopQ" placeholder="정류장 이름 또는 번호 (예: 대전역, 32350)" autocomplete="off" style="margin:0">
+      <button id="stopSearch">검색</button>
+    </div>
+    <div class="btns" style="margin-top:6px"><button class="sub sm" id="goCenter">지도 중심 주변 정류장</button></div>
+    <div class="muted" style="margin:6px 0 2px;font-size:12px">지도에서 원하는 곳을 길게 누르거나(PC는 클릭) 하면 그 주변 정류장이 나와요.</div>
+    <div id="stops" class="muted">'내 위치' 버튼이나 검색을 이용하세요.</div></div>
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -111,7 +118,7 @@ const MapView = (() => {
       layers.route.clearLayers();
       if (!stops.length) { layers.routeLine.clearLayers(); return; }
       this.setRouteLines([0, 1].map(d => stops.filter(s => (s.dir || 0) === d).map(s => [s.lat, s.lng])), true);
-      stops.forEach(s => L.circleMarker([s.lat, s.lng], { radius: 3, color: DIR_COLOR[s.dir || 0], weight: 1, fillColor: "#fff", fillOpacity: 1 })
+      stops.forEach(s => L.circleMarker([s.lat, s.lng], { bubblingMouseEvents: false, radius: 3, color: DIR_COLOR[s.dir || 0], weight: 1, fillColor: "#fff", fillOpacity: 1 })
         .addTo(layers.route).bindTooltip(`${s.ord}. ${s.name}`));
     },
     // 노선 선 (straight=true 면 정류장 직선 연결, 아니면 도로 경로)
@@ -120,6 +127,10 @@ const MapView = (() => {
       lines.forEach((pts, d) => pts.length > 1 && L.polyline(pts, { color: DIR_COLOR[d], weight: straight ? 4 : 5, opacity: straight ? .3 : .6,
         dashArray: straight ? "6 8" : null }).addTo(layers.routeLine));
     },
+    center() { const c = map.getCenter(); return { lat: c.lat, lng: c.lng }; },
+    onPick(fn) { map.on("contextmenu", e => fn(e.latlng)); map.on("click", e => !L.Browser.mobile && fn(e.latlng)); },
+    pin(lat, lng) { layers.me.eachLayer(l => l.options.pick && layers.me.removeLayer(l));
+      L.circleMarker([lat, lng], { pick: true, radius: 6, color: "#7c3aed", fillOpacity: .6 }).addTo(layers.me); },
     fitPoints(pts, maxZoom = 17) {
       if (!pts.length) return;
       if (pts.length === 1) map.setView(pts[0], 16);
@@ -155,6 +166,12 @@ function mock(path) {
   if (path === "/api/stops") return wrap([
     { nodeid: "DJB8001", nodenm: "대전시청(데모)", gpslati: 36.3512, gpslong: 127.3850, nodeno: "10001" },
     { nodeid: "DJB8002", nodenm: "둔산동(데모)", gpslati: 36.3490, gpslong: 127.3820, nodeno: "10002" }]);
+  if (path === "/api/stopsByName" || path === "/api/stopsByNo") return wrap([
+    { nodeid: "DJB8003", nodenm: "대전역(데모)", gpslati: 36.3315, gpslong: 127.4344, nodeno: "20001" }]);
+  if (path === "/api/stoproutes") return wrap([
+    { routeid: "DJB-102", routeno: "102", routetp: "간선버스", startnodenm: "대전시청(데모)", endnodenm: "대전역(데모)" },
+    { routeid: "DJB-618", routeno: "618", routetp: "지선버스", startnodenm: "둔산(데모)", endnodenm: "유성(데모)" },
+    { routeid: "DJB-911", routeno: "911", routetp: "외곽버스", startnodenm: "갑천(데모)", endnodenm: "신탄진(데모)" }]);
   if (path === "/api/arrivals") return wrap([
     { routeno: "102", routeid: "DJB-102", arrtime: 180, arrprevstationcnt: 2, nodenm: "대전시청(데모)" },
     { routeno: "618", routeid: "DJB-618", arrtime: 420, arrprevstationcnt: 5, nodenm: "대전시청(데모)" }]);
@@ -196,23 +213,50 @@ async function nearStops(lat, lng) {
     .map(s => ({ id: s.nodeid, name: s.nodenm, no: s.nodeno, city: s.citycode || 25, lat: +s.gpslati, lng: +s.gpslong }));
 }
 
-// ===== 주변 정류장 =====
+// ===== 정류장 (내 위치 / 지도 지점 / 검색) =====
+function renderStops(stops, origin, title) {
+  $("stopsTitle").textContent = title;
+  MapView.setStops(stops, showArrivals);
+  $("stops").innerHTML = stops.length ? "" : "정류장이 없습니다.";
+  stops.forEach(s => {
+    const d = document.createElement("div"); d.className = "row";
+    const extra = origin ? ` · ${Math.round(dist(s, origin))}m` : "";
+    d.innerHTML = `<span>${esc(s.name)} <span class="muted">${esc(s.no || "")}${extra}</span></span>`;
+    const b = document.createElement("button"); b.className = "sub sm"; b.textContent = "도착정보";
+    b.onclick = () => showArrivals(s); d.appendChild(b); $("stops").appendChild(d);
+  });
+}
+async function stopsAt(p, title) {
+  $("stops").textContent = "정류장 찾는 중...";
+  try {
+    const stops = (await nearStops(p.lat, p.lng)).sort((a, b) => dist(a, p) - dist(b, p));
+    renderStops(stops, p, title);
+    if (stops.length) MapView.fitPoints(stops.slice(0, 8).map(s => [s.lat, s.lng]), 17);
+  } catch (e) { $("stops").textContent = "오류: " + e.message; }
+}
 async function loadStops() {
   $("stops").textContent = "위치 확인 중...";
   try {
     me = await locate();
     MapView.setMe(me.lat, me.lng);
-    const stops = (await nearStops(me.lat, me.lng)).sort((a, b) => dist(a, me) - dist(b, me));
-    MapView.setStops(stops, showArrivals);
-    $("stops").innerHTML = stops.length ? "" : "근처 정류장이 없습니다.";
-    stops.forEach(s => {
-      const d = document.createElement("div"); d.className = "row";
-      d.innerHTML = `<span>${esc(s.name)} <span class="muted">${esc(s.no || "")} · ${Math.round(dist(s, me))}m</span></span>`;
-      const b = document.createElement("button"); b.className = "sub sm"; b.textContent = "도착정보";
-      b.onclick = () => showArrivals(s); d.appendChild(b); $("stops").appendChild(d);
-    });
+    await stopsAt(me, "내 주변 정류장");
   } catch (e) { $("stops").textContent = "오류: " + e.message; }
 }
+async function searchStops() {
+  const q = $("stopQ").value.trim();
+  if (!q) return;
+  $("stops").textContent = "검색 중...";
+  try {
+    const isNo = /^\d{3,6}$/.test(q);
+    const list = toArr(await api(isNo ? "/api/stopsByNo" : "/api/stopsByName", isNo ? { nodeNo: q } : { nodeNm: q }))
+      .map(s => ({ id: s.nodeid, name: s.nodenm, no: s.nodeno, city: s.citycode || 25, lat: +s.gpslati, lng: +s.gpslong }))
+      .filter(s => s.lat && s.lng);
+    renderStops(list, null, `"${q}" 검색 결과 ${list.length}곳`);
+    if (list.length) MapView.fitPoints(list.map(s => [s.lat, s.lng]), 16);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  } catch (e) { $("stops").textContent = "오류: " + e.message; }
+}
+MapView.onPick(p => { MapView.pin(p.lat, p.lng); stopsAt(p, "선택한 지점 주변 정류장"); });
 
 // ===== 도착 정보 =====
 async function showArrivals(stop) {
@@ -225,15 +269,38 @@ async function showArrivals(stop) {
   refreshTimer = setInterval(() => curStop === stop && renderArrivals(stop), 10000);
   await renderArrivals(stop);
 }
+async function stopRoutes(stop) {
+  if (stopRouteCache[stop.id]) return stopRouteCache[stop.id];
+  try {
+    return stopRouteCache[stop.id] = toArr(await api("/api/stoproutes", { nodeid: stop.id, cityCode: stop.city }));
+  } catch (e) { console.warn("경유노선 오류", e); return []; }
+}
+const stopRouteCache = {};
 async function renderArrivals(stop) {
   try {
-    const list = toArr(await api("/api/arrivals", { nodeId: stop.id, cityCode: stop.city })).sort((a, b) => a.arrtime - b.arrtime);
-    $("arrivals").innerHTML = list.length ? "" : "도착 예정 버스가 없습니다.";
-    list.forEach(a => {
+    const [arrs, routes] = await Promise.all([
+      api("/api/arrivals", { nodeId: stop.id, cityCode: stop.city }).then(toArr),
+      stopRoutes(stop),
+    ]);
+    if (curStop !== stop) return;
+    // 경유 노선 + 실시간 도착 합치기 (도착 예정 버스가 위, 나머지는 번호순)
+    const byId = {};
+    routes.forEach(r => byId[r.routeid] = { id: r.routeid, no: r.routeno, tp: r.routetp, from: r.startnodenm, to: r.endnodenm });
+    arrs.forEach(a => { const o = byId[a.routeid] ||= { id: a.routeid, no: a.routeno, tp: a.routetp };
+      if (o.arr == null || +a.arrtime < o.arr) { o.arr = +a.arrtime; o.cnt = a.arrprevstationcnt; } });
+    const list = Object.values(byId).sort((a, b) => (a.arr ?? 1e9) - (b.arr ?? 1e9) ||
+      String(a.no).localeCompare(String(b.no), "ko", { numeric: true }));
+    const t = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    $("arrivals").innerHTML = list.length
+      ? `<div class="muted" style="font-size:12px">경유 노선 ${list.length}개 · 도착 예정 ${list.filter(o => o.arr != null).length}개 · ${t} 기준</div>`
+      : "이 정류장을 지나는 노선 정보가 없습니다.";
+    list.forEach(o => {
       const d = document.createElement("div"); d.className = "row";
-      d.innerHTML = `<span><span class="badge">${esc(a.routeno)}</span><b>${fmtArr(+a.arrtime)}</b> <span class="muted">${esc(a.arrprevstationcnt)}정류장 전</span></span>`;
+      const live = o.arr != null ? `<b>${fmtArr(o.arr)}</b> <span class="muted">${esc(o.cnt)}정류장 전</span>` : '<span class="muted">도착 정보 없음</span>';
+      const sub = o.from ? `<div class="muted" style="font-size:12px">${esc(o.tp || "")} · ${esc(o.from)} → ${esc(o.to)}</div>` : "";
+      d.innerHTML = `<span><span class="badge">${esc(o.no)}</span>${live}${sub}</span>`;
       const b = document.createElement("button"); b.className = "sub sm"; b.textContent = "버스 위치";
-      b.onclick = () => showBuses(a.routeid, a.routeno, stop.city); d.appendChild(b); $("arrivals").appendChild(d);
+      b.onclick = () => showBuses(o.id, o.no, stop.city); d.appendChild(b); $("arrivals").appendChild(d);
     });
   } catch (e) { $("arrivals").textContent = "오류: " + e.message; }
 }
@@ -355,6 +422,9 @@ function toggleBusRefresh() {
 }
 
 $("goMe").onclick = loadStops;
+$("stopSearch").onclick = searchStops;
+$("stopQ").addEventListener("keydown", e => e.key === "Enter" && searchStops());
+$("goCenter").onclick = () => { const c = MapView.center(); MapView.pin(c.lat, c.lng); stopsAt(c, "지도 중심 주변 정류장"); };
 $("busStop").onclick = toggleBusRefresh;
 $("busRefresh").onclick = () => curBus && showBuses(curBus.routeId, curBus.routeNo, curBus.city, true);
 </script>
