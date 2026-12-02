@@ -65,13 +65,14 @@ async function cached(ctx, req, ttl, fetcher) {
   const hit = await cache.match(key);
   if (hit) return hit;
   const res = await fetcher();
-  if (res.ok) {
-    const copy = new Response(res.body, res);
-    copy.headers.set("Cache-Control", `public, max-age=${ttl}`);
+  const body = await res.text();
+  // 정상 응답(resultCode 00)만 캐시. 일시 오류(99 등)는 저장하지 않음
+  if (res.ok && /"resultCode"\s*:\s*"?00"?/.test(body)) {
+    const copy = new Response(body, { status: res.status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": `public, max-age=${ttl}` } });
     ctx.waitUntil(cache.put(key, copy.clone()));
     return copy;
   }
-  return res;
+  return new Response(body, { status: res.status });
 }
 
 export default {
