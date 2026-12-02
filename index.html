@@ -43,14 +43,12 @@
 <div id="map"></div>
 <div id="panel">
   <div class="card">
-    <h2>길찾기 <span class="muted">버스 · 지하철</span></h2>
-    <input id="from" placeholder="출발 (비우면 내 위치)" autocomplete="off">
-    <input id="to" placeholder="도착 (예: 대전역, 유성온천역)" autocomplete="off">
+    <h2>대전 버스 <span class="muted">실시간 도착 · 버스 위치</span></h2>
     <div class="btns">
-      <button id="goRoute">경로 검색</button>
-      <button class="sub" id="goMe">내 위치 · 주변 정류장</button>
+      <button id="goMe">내 위치 · 주변 정류장</button>
+      <button class="sub" id="busStop" hidden>버스 위치 자동갱신 끄기</button>
     </div>
-    <div id="routeOut" style="margin-top:8px"></div>
+    <div id="busInfo" class="muted" style="margin-top:8px"></div>
   </div>
   <div class="card"><h2>주변 정류장</h2><div id="stops" class="muted">'내 위치' 버튼을 누르세요.</div></div>
   <div class="card"><h2><span>도착 정보 <span id="stopName" class="muted"></span></span><button class="sub sm" id="refresh" hidden>새로고침</button></h2><div id="arrivals" class="muted">정류장을 선택하세요.</div></div>
@@ -85,23 +83,11 @@ const MapView = (() => {
       layers.stops.clearLayers();
       list.forEach(s => L.marker([s.lat, s.lng]).addTo(layers.stops).bindTooltip(s.name).on("click", () => onClick(s)));
     },
-    setBuses(list) {
+    setBuses(list, fit = true) {
       layers.buses.clearLayers();
       list.forEach(b => L.circleMarker([b.lat, b.lng], { radius: 7, color: "#dc2626", fillOpacity: .9 })
         .addTo(layers.buses).bindTooltip(`${b.route}번 ${b.plate || ""}`, { permanent: true, direction: "top" }));
-      if (list.length) map.fitBounds(L.latLngBounds(list.map(b => [b.lat, b.lng])).pad(0.3));
-    },
-    drawSteps(steps) {
-      layers.path.clearLayers();
-      const all = [];
-      steps.forEach(s => {
-        const pts = (s.path?.points || []).map(([x, y]) => [y, x]);
-        if (!pts.length) return;
-        all.push(...pts);
-        L.polyline(pts, { color: color[s.properties?.type] || "#2563eb", weight: 5, opacity: .85,
-          dashArray: s.properties?.type === "WALKING" ? "4 8" : null }).addTo(layers.path);
-      });
-      if (all.length) map.fitBounds(L.latLngBounds(all).pad(0.15));
+      if (fit && list.length) map.fitBounds(L.latLngBounds(list.map(b => [b.lat, b.lng])).pad(0.3));
     },
   };
 })();
@@ -132,14 +118,6 @@ function mock(path) {
   if (path === "/api/buslocs") return wrap([
     { routenm: "102", gpslati: 36.3535, gpslong: 127.3880, vehicleno: "데모1234" },
     { routenm: "102", gpslati: 36.3560, gpslong: 127.3900, vehicleno: "데모5678" }]);
-  if (path === "/api/geocode") return { documents: [{ place_name: "대전역(데모)", x: "127.4344", y: "36.3315" }] };
-  if (path === "/api/route") return { status: "OK", properties: { total: 1, landingURL: "https://map.kakao.com" }, routes: [
-    { properties: { type: "BUS", totalDistance: 6100, totalTime: 1680, transfers: 0, fare: { value: 1500 } },
-      steps: [
-        { properties: { type: "WALKING", guidance: "도보", distance: 120, time: 100 }, path: { points: [[127.3845, 36.3504], [127.3850, 36.3512]] } },
-        { properties: { type: "BUS", guidance: "간선 102 (대전시청 > 대전역)", distance: 5900, time: 1500,
-            stops: [{ name: "대전시청(데모)" }, { name: "대전역(데모)" }], vehicles: [{ name: "102", type: "간선" }] },
-          path: { points: [[127.3850, 36.3512], [127.41, 36.34], [127.4344, 36.3315]] } }] }] };
   return {};
 }
 
@@ -210,104 +188,28 @@ async function renderArrivals(stop) {
 }
 $("refresh").onclick = () => curStop && renderArrivals(curStop);
 
-async function showBuses(routeId, routeNo, city = 25) {
+let busTimer = null;
+async function showBuses(routeId, routeNo, city = 25, refresh = false) {
   try {
     const buses = toArr(await api("/api/buslocs", { routeId, cityCode: city }))
-      .map(b => ({ route: b.routenm || routeNo, plate: b.vehicleno, lat: +b.gpslati, lng: +b.gpslong }));
-    if (!buses.length) return alert(`${routeNo}번: 운행 중인 버스 위치 정보가 없습니다.`);
-    MapView.setBuses(buses);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  } catch (e) { alert("버스 위치 오류: " + e.message); }
+      .map(b => ({ route: b.routenm || routeNo, plate: b.vehicleno, at: b.nodenm, lat: +b.gpslati, lng: +b.gpslong }));
+    if (!buses.length) { if (!refresh) alert(`${routeNo}번: 운행 중인 버스 위치 정보가 없습니다.`); return; }
+    MapView.setBuses(buses, !refresh);
+    const t = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    $("busInfo").innerHTML = `<b>${esc(routeNo)}번</b> 운행 ${buses.length}대 · ${t} 기준 (30초마다 갱신)<br>` +
+      buses.map(b => `${esc(b.plate || "")} ${esc(b.at || "")}`).join("<br>");
+    $("busStop").hidden = false;
+    if (!refresh) {
+      clearInterval(busTimer);
+      busTimer = setInterval(() => showBuses(routeId, routeNo, city, true), 30000);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  } catch (e) { if (!refresh) alert("버스 위치 오류: " + e.message); }
 }
-
-// ===== 길찾기 =====
-async function geocode(text) {
-  const j = await api("/api/geocode", { q: text });
-  const d = j.documents?.[0];
-  if (!d) throw new Error(`"${text}" 장소를 찾지 못했습니다`);
-  return { lat: +d.y, lng: +d.x, name: d.place_name };
-}
-
-const STATUS_MSG = { STARTNODES_NULL: "출발지 근처에 정류장이 없습니다", ENDNODES_NULL: "도착지 근처에 정류장이 없습니다",
-  EQUAL_POINTS: "출발지와 도착지가 같습니다", INVALID_REQUEST: "잘못된 요청입니다", NO_RESULTS: "대중교통 경로가 없습니다" };
-
-let lastRoutes = [];
-async function searchRoute() {
-  $("routeOut").innerHTML = '<span class="muted">검색 중...</span>';
-  try {
-    const toText = $("to").value.trim();
-    if (!toText) throw new Error("도착지를 입력하세요");
-    const fromText = $("from").value.trim();
-    const from = fromText ? await geocode(fromText) : { ...(me || await locate()), name: "내 위치" };
-    const to = await geocode(toText);
-    const res = await api("/api/route", { start_x: from.lng, start_y: from.lat, end_x: to.lng, end_y: to.lat, s_name: from.name, e_name: to.name });
-    if (res.status !== "OK") throw new Error(STATUS_MSG[res.status] || res.msg || res.status || "경로 조회 실패");
-    lastRoutes = (res.routes || []).slice().sort((a, b) => a.properties.totalTime - b.properties.totalTime).slice(0, 6);
-    const head = `<div><b>${esc(from.name)} → ${esc(to.name)}</b> <span class="muted">${lastRoutes.length}개 경로</span>` +
-      (res.properties?.landingURL ? ` · <a href="${esc(res.properties.landingURL)}" target="_blank" rel="noopener">카카오맵에서 보기</a>` : "") + "</div>";
-    $("routeOut").innerHTML = head + lastRoutes.map((r, i) => routeCard(r, i)).join("");
-    document.querySelectorAll(".route").forEach(el => el.onclick = () => selectRoute(+el.dataset.i));
-    if (lastRoutes.length) selectRoute(0);
-  } catch (e) { $("routeOut").innerHTML = `<span class="muted">오류: ${esc(e.message)}</span>`; }
-}
-
-function routeCard(r, i) {
-  const p = r.properties;
-  const legs = r.steps.filter(s => s.properties.type !== "WALKING")
-    .map(s => `<span class="badge ${s.properties.type}">${esc((s.properties.vehicles || []).map(v => v.name).slice(0, 3).join("/") || typeKo[s.properties.type])}</span>`).join("→ ");
-  const fare = p.fare?.value ?? p.fare?.min;
-  return `<div class="route" data-i="${i}">
-    <div class="top"><span class="time">${fmtMin(p.totalTime)}</span>
-      <span class="muted">${typeKo[p.type] || p.type} · 환승 ${p.transfers}회${fare ? ` · ${fare.toLocaleString()}원` : ""} · ${(p.totalDistance / 1000).toFixed(1)}km</span></div>
-    <div style="margin-top:4px">${legs}</div>
-    <ul class="steps" id="steps${i}" hidden></ul></div>`;
-}
-
-async function selectRoute(i) {
-  const r = lastRoutes[i];
-  document.querySelectorAll(".route").forEach(el => el.classList.toggle("sel", +el.dataset.i === i));
-  document.querySelectorAll(".steps").forEach(el => el.hidden = el.id !== "steps" + i);
-  MapView.drawSteps(r.steps);
-  const ul = $("steps" + i);
-  ul.innerHTML = r.steps.map((s, k) => {
-    const sp = s.properties;
-    const stops = sp.stops || [];
-    const extra = sp.type === "WALKING" ? `${sp.distance}m`
-      : `${stops.length ? esc(stops[0].name) + " 승차 → " + esc(stops[stops.length - 1].name) + " 하차" : ""} · ${Math.max(stops.length - 1, 0)}정거장`;
-    return `<li><span class="badge ${sp.type}">${typeKo[sp.type] || sp.type}</span>${esc(sp.guidance || "")} <span class="muted">${fmtMin(sp.time)} · ${extra}</span>
-      ${sp.type === "BUS" ? `<div class="live" id="live${i}_${k}">실시간 도착 확인 중...</div>` : ""}</li>`;
-  }).join("");
-  // 버스 구간마다 승차 정류장의 실시간 도착정보 붙이기 (TAGO)
-  r.steps.forEach((s, k) => s.properties.type === "BUS" && liveForStep(s, `live${i}_${k}`));
-}
-
-async function liveForStep(step, elId) {
-  const el = () => $(elId);
-  try {
-    const sp = step.properties;
-    const [x, y] = step.path?.points?.[0] || [];
-    if (!x) throw new Error("정류장 좌표 없음");
-    const board = { lat: y, lng: x };
-    const cands = (await nearStops(board.lat, board.lng)).sort((a, b) => dist(a, board) - dist(b, board));
-    const want = norm(sp.stops?.[0]?.name);
-    const stop = cands.find(c => norm(c.name) === want) || cands.find(c => want && (norm(c.name).includes(want) || want.includes(norm(c.name)))) || cands[0];
-    if (!stop) throw new Error("TAGO 정류장 매칭 실패");
-    const names = (sp.vehicles || []).map(v => norm(v.name));
-    const arr = toArr(await api("/api/arrivals", { nodeId: stop.id, cityCode: stop.city }))
-      .filter(a => names.some(n => n && (norm(a.routeno) === n || norm(a.routeno).startsWith(n) || n.startsWith(norm(a.routeno)))))
-      .sort((a, b) => a.arrtime - b.arrtime);
-    if (!el()) return;
-    if (!arr.length) { el().innerHTML = `<span class="muted">${esc(stop.name)}: 곧 도착하는 해당 버스 없음</span>`; return; }
-    el().innerHTML = `${esc(stop.name)}: ` + arr.slice(0, 3).map(a =>
-      `<span class="badge">${esc(a.routeno)}</span>${fmtArr(+a.arrtime)}(${esc(a.arrprevstationcnt)}전)`).join(" ") +
-      ` <button class="sub sm" data-rid="${esc(arr[0].routeid)}" data-rno="${esc(arr[0].routeno)}">버스 위치</button>`;
-    el().querySelector("button").onclick = ev => { ev.stopPropagation(); showBuses(ev.target.dataset.rid, ev.target.dataset.rno, stop.city); };
-  } catch (e) { if (el()) el().innerHTML = `<span class="muted">실시간 정보 없음 (${esc(e.message)})</span>`; }
-}
+function stopBusRefresh() { clearInterval(busTimer); busTimer = null; $("busStop").hidden = true; $("busInfo").textContent += " · 자동갱신 꺼짐"; }
 
 $("goMe").onclick = loadStops;
-$("goRoute").onclick = searchRoute;
-$("to").addEventListener("keydown", e => e.key === "Enter" && searchRoute());
+$("busStop").onclick = stopBusRefresh;
 </script>
 </body>
 </html>
