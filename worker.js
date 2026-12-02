@@ -26,6 +26,12 @@ const TAGO_ROUTES = {
     rows: "500",
     ttl: 86400,
   },
+  "/api/routeinfo": {
+    url: `${TAGO}/BusRouteInfoInqireService/getRouteInfoIem`,
+    params: ["routeId"],
+    city: true,
+    ttl: 86400,
+  },
   "/api/buslocs": {
     url: `${TAGO}/BusLcInfoInqireService/getRouteAcctoBusLcList`,
     params: ["routeId"],

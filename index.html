@@ -36,6 +36,10 @@
   .steps li{padding:5px 0;border-top:1px dashed #e5e7eb;font-size:14px}
   .live{color:#dc2626;font-weight:600}
   a{color:#2563eb}
+  .rinfo{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:14px;color:#1a1a1a}
+  .rinfo dt{color:#667}
+  .rinfo dd{margin:0;font-weight:600}
+  .rhead{display:flex;align-items:center;gap:6px;margin-bottom:8px;font-size:16px;font-weight:700}
   .bus-ico{background:none;border:0}
   .bus-ico .b{display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-100%);position:absolute;left:0;top:0}
   .bus-ico .plate{background:#111827;color:#fff;font:700 11px/1 sans-serif;padding:2px 4px;border-radius:4px;margin-bottom:1px;white-space:nowrap}
@@ -148,14 +152,16 @@ function mock(path) {
   if (path === "/api/arrivals") return wrap([
     { routeno: "102", routeid: "DJB-102", arrtime: 180, arrprevstationcnt: 2, nodenm: "대전시청(데모)" },
     { routeno: "618", routeid: "DJB-618", arrtime: 420, arrprevstationcnt: 5, nodenm: "대전시청(데모)" }]);
+  if (path === "/api/routeinfo") return wrap({ routeno: "102", routetp: "간선버스", startnodenm: "대전시청(데모)", endnodenm: "대전역(데모)",
+    startvehicletime: "0530", endvehicletime: 2250, intervaltime: 12, intervalsattime: 15, intervalsuntime: 18 });
   if (path === "/api/routestops") return wrap([
     { nodeid: "DJB8001", nodeord: 1, nodenm: "대전시청(데모)", gpslati: 36.3512, gpslong: 127.3850 },
     { nodeord: 2, nodenm: "둔산동(데모)", gpslati: 36.3535, gpslong: 127.3880 },
     { nodeord: 3, nodenm: "샘머리(데모)", gpslati: 36.3560, gpslong: 127.3900 },
     { nodeord: 4, nodenm: "대전역(데모)", gpslati: 36.3600, gpslong: 127.3960 }]);
   if (path === "/api/buslocs") return wrap([
-    { routenm: "102", gpslati: 36.3535, gpslong: 127.3880, vehicleno: "데모1234" },
-    { routenm: "102", gpslati: 36.3560, gpslong: 127.3900, vehicleno: "데모5678" }]);
+    { routenm: "102", gpslati: 36.3535, gpslong: 127.3880, vehicleno: "데모1234", nodeord: 2 },
+    { routenm: "102", gpslati: 36.3560, gpslong: 127.3900, vehicleno: "데모5678", nodeord: 3 }]);
   return {};
 }
 
@@ -230,15 +236,15 @@ $("refresh").onclick = () => curStop && renderArrivals(curStop);
 let busTimer = null, curBus = null;
 async function showBuses(routeId, routeNo, city = 25, refresh = false) {
   curBus = { routeId, routeNo, city };
-  if (!refresh) loadRoute(routeId, city).then(stops => focusStop(stops));
+  const routeP = refresh ? null : loadRoute(routeId, city).then(stops => { focusStop(stops); return stops; });
   try {
     const buses = toArr(await api("/api/buslocs", { routeId, cityCode: city }))
-      .map(b => ({ route: b.routenm || routeNo, plate: b.vehicleno, at: b.nodenm, lat: +b.gpslati, lng: +b.gpslong }));
-    if (!buses.length) { if (!refresh) alert(`${routeNo}번: 운행 중인 버스 위치 정보가 없습니다.`); return; }
+      .map(b => ({ route: b.routenm || routeNo, plate: b.vehicleno, at: b.nodenm, ord: +b.nodeord, lat: +b.gpslati, lng: +b.gpslong }));
+    if (!buses.length) { MapView.setBuses([], false); if (routeP) await routeP; renderRouteInfo([], refresh); if (!refresh) $("busStop").hidden = $("busRefresh").hidden = false; return; }
     MapView.setBuses(buses, false);
     const t = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    $("busInfo").innerHTML = `<b>${esc(routeNo)}번</b> 운행 ${buses.length}대 · ${t} 기준 (${busTimer || !refresh ? "10초마다 자동 갱신" : "자동갱신 꺼짐"})<br>` +
-      buses.map(b => `${esc(plate4(b.plate))}${b.at ? " · " + esc(b.at) : ""}`).join("<br>");
+    if (routeP) await routeP;
+    renderRouteInfo(buses, refresh);
     $("busStop").hidden = false; $("busRefresh").hidden = false;
     if (!refresh) {
       startBusTimer();
@@ -256,6 +262,39 @@ function focusStop(stops) {
     : [stops[i - 1], stops[i], stops[i + 1]].filter(Boolean).map(s => [s.lat, s.lng]);
   MapView.fitPoints(pts);
   MapView.highlight(st);
+}
+const infoCache = {};
+const hhmm = v => { const s = String(v ?? "").padStart(4, "0"); return /^\d{4}$/.test(s) ? s.slice(0, 2) + ":" + s.slice(2) : "-"; };
+const minTxt = v => v ? v + "분" : "-";
+async function loadRouteInfo(routeId, city) {
+  if (infoCache[routeId]) return infoCache[routeId];
+  try { return infoCache[routeId] = toArr(await api("/api/routeinfo", { routeId, cityCode: city }))[0] || {}; }
+  catch (e) { return {}; }
+}
+async function renderRouteInfo(buses, refresh) {
+  const cb = curBus; if (!cb) return;
+  const info = await loadRouteInfo(cb.routeId, cb.city);
+  const stops = routeCache[cb.routeId] || [];
+  let len = 0; for (let k = 1; k < stops.length; k++) len += dist(stops[k - 1], stops[k]);
+  const my = curStop && stops.find(s => s.id === curStop.id);
+  let near = "-";
+  if (my) {
+    const before = buses.filter(b => b.ord && b.ord <= my.ord).map(b => my.ord - b.ord);
+    near = before.length ? (Math.min(...before) === 0 ? "정류장에 도착" : Math.min(...before) + "정거장 전") : "오는 버스 없음";
+  }
+  const t = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const auto = busTimer || !refresh ? "10초마다 자동 갱신" : "자동갱신 꺼짐";
+  $("busInfo").innerHTML = `
+    <div class="rhead"><span class="badge">${esc(info.routeno ?? cb.routeNo)}</span>${esc(info.routetp || "")}</div>
+    <dl class="rinfo">
+      <dt>기점 → 종점</dt><dd>${esc(info.startnodenm || "-")} → ${esc(info.endnodenm || "-")}</dd>
+      <dt>첫차 / 막차</dt><dd>${hhmm(info.startvehicletime)} / ${hhmm(info.endvehicletime)}</dd>
+      <dt>배차간격</dt><dd>평일 ${minTxt(info.intervaltime)} · 토 ${minTxt(info.intervalsattime)} · 일 ${minTxt(info.intervalsuntime)}</dd>
+      <dt>운행 중</dt><dd>${buses.length}대</dd>
+      <dt>정류장 수</dt><dd>${stops.length ? stops.length + "곳 · 약 " + (len / 1000).toFixed(1) + "km" : "-"}</dd>
+      ${my ? `<dt>내 정류장</dt><dd>${esc(my.name)} (${my.ord}번째)</dd><dt>가장 가까운 버스</dt><dd class="live">${near}</dd>` : ""}
+    </dl>
+    <div class="muted" style="margin-top:6px">${t} 기준 · ${auto}</div>`;
 }
 const routeCache = {};
 async function loadRoute(routeId, city) {
