@@ -94,8 +94,15 @@ const MapView = (() => {
 
 // ===== API 호출 =====
 const toArr = j => { const it = j?.response?.body?.items?.item; return !it ? [] : Array.isArray(it) ? it : [it]; };
-async function api(path, params = {}) {
+async function api(path, params = {}, tries = 3) {
   if (MOCK) return mock(path, params);
+  try { return await apiOnce(path, params); }
+  catch (e) { // TAGO 일시 오류(99: 가용 세션 없음 등)는 잠깐 쉬고 재시도
+    if (tries > 1 && /TAGO 99|502|503/.test(e.message)) { await new Promise(r => setTimeout(r, 1200)); return api(path, params, tries - 1); }
+    throw e;
+  }
+}
+async function apiOnce(path, params) {
   const u = new URL(WORKER + path);
   Object.entries(params).forEach(([k, v]) => u.searchParams.set(k, v));
   const r = await fetch(u);
