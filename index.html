@@ -118,7 +118,7 @@ const MapView = (() => {
     setBuses(list, fit = true) {
       layers.buses.clearLayers();
       list.forEach(b => L.marker([b.lat, b.lng], { zIndexOffset: 1000, icon: L.divIcon({ className: "bus-ico", iconSize: [0, 0],
-          html: `<div class="b"><span class="plate" style="background:${b.color || "#111827"}">${plate4(b.plate)}</span>${BUS_SVG(b.color || DIR_COLOR[0])}</div>` }) })
+          html: `<div class="b"><span class="plate" style="background:${b.color || "#111827"}">${b.deg != null ? `<span style="display:inline-block;transform:rotate(${b.deg}deg)">▲</span> ` : ""}${plate4(b.plate)}</span>${BUS_SVG(b.color || DIR_COLOR[0])}</div>` }) })
         .addTo(layers.buses).bindTooltip(`${b.route}번 ${plate4(b.plate)}${b.at ? " · " + b.at : ""}`));
       if (fit && list.length && !layers.route.getLayers().length) map.fitBounds(L.latLngBounds(list.map(b => [b.lat, b.lng])).pad(0.3));
     },
@@ -129,15 +129,29 @@ const MapView = (() => {
     setRoute(stops, onRouteStop) {
       layers.route.clearLayers();
       if (!stops.length) { layers.routeLine.clearLayers(); return; }
-      this.setRouteLines([0, 1].map(d => stops.filter(s => (s.dir || 0) === d).map(s => [s.lat, s.lng])), true);
+      layers.routeLine.clearLayers(); // 도로 경로가 올 때까지는 정류장 점만 표시 (직선 X)
       stops.forEach(s => L.circleMarker([s.lat, s.lng], { bubblingMouseEvents: false, radius: 5, color: DIR_COLOR[s.dir || 0], weight: 1, fillColor: "#fff", fillOpacity: 1 })
         .addTo(layers.route).bindTooltip(`${s.ord}. ${s.name}`).on("click", () => onRouteStop && onRouteStop(s)));
     },
     // 노선 선 (straight=true 면 정류장 직선 연결, 아니면 도로 경로)
-    setRouteLines(lines, straight = false) {
+    setRouteLines(lines) {
       layers.routeLine.clearLayers();
-      lines.forEach((pts, d) => pts.length > 1 && L.polyline(pts, { color: DIR_COLOR[d], weight: straight ? 4 : 5, opacity: straight ? .3 : .6,
-        dashArray: straight ? "6 8" : null }).addTo(layers.routeLine));
+      lines.forEach((pts, d) => {
+        if (pts.length < 2) return;
+        L.polyline(pts, { color: DIR_COLOR[d], weight: 5, opacity: .6, interactive: false }).addTo(layers.routeLine);
+        // 진행 방향 화살표 (약 600m마다)
+        let acc = 300;
+        for (let i = 1; i < pts.length; i++) {
+          const seg = meter(pts[i - 1], pts[i]); acc += seg;
+          if (acc >= 600 && seg > 5) {
+            acc = 0;
+            const deg = bearing(pts[i - 1], pts[i]);
+            L.marker(pts[i], { interactive: false, icon: L.divIcon({ className: "dir-ico", iconSize: [14, 14], iconAnchor: [7, 7],
+              html: `<div style="transform:rotate(${deg}deg);width:14px;height:14px;color:#fff;background:${DIR_COLOR[d]};border-radius:50%;font:700 10px/14px sans-serif;text-align:center;opacity:.9">▲</div>` }) })
+              .addTo(layers.routeLine);
+          }
+        }
+      });
     },
     center() { const c = map.getCenter(); return { lat: c.lat, lng: c.lng }; },
     onPick(fn) { map.on("contextmenu", e => fn(e.latlng)); map.on("click", e => !L.Browser.mobile && fn(e.latlng)); },
@@ -340,7 +354,9 @@ async function showBuses(routeId, routeNo, city = 25, refresh = false) {
     if (!buses.length) { MapView.setBuses([], false); if (routeP) await routeP; renderRouteInfo([], refresh); if (!refresh) $("busStop").hidden = $("busRefresh").hidden = false; return; }
     if (routeP) await routeP;
     const rstops = routeCache[routeId] || [];
-    buses.forEach(b => { const s = rstops.find(x => x.ord === b.ord) || rstops.find(x => x.name === b.at); b.dir = s ? s.dir : 0; b.color = DIR_COLOR[b.dir]; });
+    buses.forEach(b => { const s = rstops.find(x => x.ord === b.ord) || rstops.find(x => x.name === b.at); b.dir = s ? s.dir : 0; b.color = DIR_COLOR[b.dir];
+      const nx = s && rstops.find(x => x.ord === s.ord + 1); // 다음 정류장 쪽이 진행 방향
+      if (nx) b.deg = Math.round(bearing([b.lat, b.lng], [nx.lat, nx.lng])); });
     MapView.setBuses(buses, false);
     const t = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     if (routeP) await routeP;
@@ -398,21 +414,48 @@ async function renderRouteInfo(buses, refresh) {
     <div class="muted" style="margin-top:6px">${t} 기준 · ${auto}</div>`;
 }
 // ===== 도로 따라가는 노선 (OpenStreetMap 기반 OSRM 공개 서버, 폰에 7일 저장) =====
-const OSRM = "https://router.project-osrm.org/route/v1/driving/";
-async function osrmPath(pts) {
-  const out = [];
+// 1차: 승용차 경로. 정류장이 길 건너편이거나 버스 전용 길 때문에 크게 돌아가는 구간은
+// 2차: 자전거 경로(일방통행 제약이 덜함)로 다시 계산해서 더 짧으면 교체
+const OSRM_CAR = "https://router.project-osrm.org/route/v1/driving/";
+const OSRM_BIKE = "https://routing.openstreetmap.de/routed-bike/route/v1/driving/";
+const meter = (a, b) => dist({ lat: a[0], lng: a[1] }, { lat: b[0], lng: b[1] });
+const ll = p => p.lng.toFixed(6) + "," + p.lat.toFixed(6);
+const wait = ms => new Promise(r => setTimeout(r, ms));
+async function osrmJson(url, tries = 3) {
+  for (let k = 0; k < tries; k++) {
+    try { const r = await fetch(url); const j = await r.json(); if (j.code === "Ok") return j; } catch {}
+    await wait(1200 * (k + 1));
+  }
+  throw new Error("도로 경로 서버 응답 없음");
+}
+async function carLegs(pts) {
+  const legs = [];
   for (let i = 0; i < pts.length - 1; i += 79) {
     const part = pts.slice(i, i + 80);
-    const q = part.map(p => p.lng.toFixed(6) + "," + p.lat.toFixed(6)).join(";");
-    const r = await fetch(OSRM + q + "?overview=full&geometries=geojson&continue_straight=true");
-    const j = await r.json();
-    if (j.code !== "Ok") throw new Error("OSRM " + (j.code || r.status));
-    j.routes[0].geometry.coordinates.forEach(([x, y]) => out.push([+y.toFixed(5), +x.toFixed(5)]));
+    const j = await osrmJson(OSRM_CAR + part.map(ll).join(";") + "?overview=false&steps=true&geometries=geojson&continue_straight=false");
+    j.routes[0].legs.forEach(l => legs.push({ d: l.distance,
+      pts: l.steps.flatMap(s => s.geometry.coordinates.map(([x, y]) => [+y.toFixed(5), +x.toFixed(5)])) }));
+    if (i + 80 < pts.length) await wait(300);
   }
-  return out;
+  return legs;
+}
+async function osrmPath(pts) {
+  const legs = await carLegs(pts);
+  for (let i = 0; i < legs.length; i++) {
+    const s = dist(pts[i], pts[i + 1]);
+    if (legs[i].d > 2 * s + 250) { // 크게 돌아가는 구간
+      try {
+        const j = await osrmJson(OSRM_BIKE + ll(pts[i]) + ";" + ll(pts[i + 1]) + "?overview=full&geometries=geojson", 2);
+        const r = j.routes[0];
+        if (r.distance < legs[i].d * 0.8) legs[i] = { d: r.distance, pts: r.geometry.coordinates.map(([x, y]) => [+y.toFixed(5), +x.toFixed(5)]) };
+      } catch {}
+      await wait(250);
+    }
+  }
+  return legs.flatMap(l => l.pts);
 }
 async function roadShape(routeId, stops) {
-  const key = "shape:" + routeId;
+  const key = "shape2:" + routeId;
   try { const c = JSON.parse(localStorage.getItem(key) || "null"); if (c && Date.now() - c.t < 7 * 864e5) return c.lines; } catch {}
   const d0 = stops.filter(s => !s.dir), d1 = stops.filter(s => s.dir === 1);
   const lines = [
@@ -421,6 +464,12 @@ async function roadShape(routeId, stops) {
   ];
   try { localStorage.setItem(key, JSON.stringify({ t: Date.now(), lines })); } catch {}
   return lines;
+}
+// 두 점 사이 방위각(북=0, 시계방향)
+function bearing(a, b) {
+  const r = Math.PI / 180, y = Math.sin((b[1] - a[1]) * r) * Math.cos(b[0] * r),
+    x = Math.cos(a[0] * r) * Math.sin(b[0] * r) - Math.sin(a[0] * r) * Math.cos(b[0] * r) * Math.cos((b[1] - a[1]) * r);
+  return (Math.atan2(y, x) / r + 360) % 360;
 }
 const routeCache = {};
 async function loadRoute(routeId, city) {
@@ -431,7 +480,7 @@ async function loadRoute(routeId, city) {
     MapView.setRoute(stops, s => showArrivals({ id: s.id, name: s.name, city, lat: s.lat, lng: s.lng }));
     if (!MOCK && stops.length > 1) roadShape(routeId, stops)
       .then(lines => curBus && curBus.routeId === routeId && MapView.setRouteLines(lines))
-      .catch(e => console.warn("도로 경로 실패, 직선으로 표시", e));
+      .catch(e => { console.warn("도로 경로 실패", e); });
     return stops;
   } catch (e) { MapView.setRoute([]); console.warn("노선 경로 오류", e); return []; }
 }
