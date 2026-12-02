@@ -87,7 +87,7 @@ const MapView = (() => {
     maxZoom: 19, attribution: "© OpenStreetMap"
   }).addTo(map);
   const layers = { me: L.layerGroup().addTo(map), stops: L.layerGroup().addTo(map),
-                   buses: L.layerGroup().addTo(map), path: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map) };
+                   buses: L.layerGroup().addTo(map), path: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), routeLine: L.layerGroup().addTo(map) };
   const BUS_SVG = c => '<svg width="26" height="26" viewBox="0 0 24 24"><rect x="3" y="2" width="18" height="17" rx="3" fill="' + c + '" stroke="#fff" stroke-width="1.2"/><rect x="5" y="5" width="14" height="6" rx="1" fill="#e0f2fe"/><rect x="5" y="13" width="3" height="2" rx=".5" fill="#fde68a"/><rect x="16" y="13" width="3" height="2" rx=".5" fill="#fde68a"/><rect x="5" y="19" width="3" height="3" rx="1" fill="#111"/><rect x="16" y="19" width="3" height="3" rx="1" fill="#111"/></svg>';
   const color = { BUS: "#2563eb", SUBWAY: "#16a34a", WALKING: "#9ca3af" };
   return {
@@ -109,13 +109,16 @@ const MapView = (() => {
     },
     setRoute(stops) {
       layers.route.clearLayers();
-      if (!stops.length) return;
-      for (const d of [0, 1]) {
-        const seg = stops.filter(s => (s.dir || 0) === d);
-        if (seg.length > 1) L.polyline(seg.map(s => [s.lat, s.lng]), { color: DIR_COLOR[d], weight: 5, opacity: .45 }).addTo(layers.route);
-      }
+      if (!stops.length) { layers.routeLine.clearLayers(); return; }
+      this.setRouteLines([0, 1].map(d => stops.filter(s => (s.dir || 0) === d).map(s => [s.lat, s.lng])), true);
       stops.forEach(s => L.circleMarker([s.lat, s.lng], { radius: 3, color: DIR_COLOR[s.dir || 0], weight: 1, fillColor: "#fff", fillOpacity: 1 })
         .addTo(layers.route).bindTooltip(`${s.ord}. ${s.name}`));
+    },
+    // 노선 선 (straight=true 면 정류장 직선 연결, 아니면 도로 경로)
+    setRouteLines(lines, straight = false) {
+      layers.routeLine.clearLayers();
+      lines.forEach((pts, d) => pts.length > 1 && L.polyline(pts, { color: DIR_COLOR[d], weight: straight ? 4 : 5, opacity: straight ? .3 : .6,
+        dashArray: straight ? "6 8" : null }).addTo(layers.routeLine));
     },
     fitPoints(pts, maxZoom = 17) {
       if (!pts.length) return;
@@ -303,6 +306,31 @@ async function renderRouteInfo(buses, refresh) {
     </dl>
     <div class="muted" style="margin-top:6px">${t} 기준 · ${auto}</div>`;
 }
+// ===== 도로 따라가는 노선 (OpenStreetMap 기반 OSRM 공개 서버, 폰에 7일 저장) =====
+const OSRM = "https://router.project-osrm.org/route/v1/driving/";
+async function osrmPath(pts) {
+  const out = [];
+  for (let i = 0; i < pts.length - 1; i += 79) {
+    const part = pts.slice(i, i + 80);
+    const q = part.map(p => p.lng.toFixed(6) + "," + p.lat.toFixed(6)).join(";");
+    const r = await fetch(OSRM + q + "?overview=full&geometries=geojson&continue_straight=true");
+    const j = await r.json();
+    if (j.code !== "Ok") throw new Error("OSRM " + (j.code || r.status));
+    j.routes[0].geometry.coordinates.forEach(([x, y]) => out.push([+y.toFixed(5), +x.toFixed(5)]));
+  }
+  return out;
+}
+async function roadShape(routeId, stops) {
+  const key = "shape:" + routeId;
+  try { const c = JSON.parse(localStorage.getItem(key) || "null"); if (c && Date.now() - c.t < 7 * 864e5) return c.lines; } catch {}
+  const d0 = stops.filter(s => !s.dir), d1 = stops.filter(s => s.dir === 1);
+  const lines = [
+    await osrmPath(d1.length ? [...d0, d1[0]] : d0), // 기점→종점 (반환점까지 연결)
+    d1.length > 1 ? await osrmPath(d1) : [],
+  ];
+  try { localStorage.setItem(key, JSON.stringify({ t: Date.now(), lines })); } catch {}
+  return lines;
+}
 const routeCache = {};
 async function loadRoute(routeId, city) {
   try {
@@ -310,6 +338,9 @@ async function loadRoute(routeId, city) {
       .map(s => ({ id: s.nodeid, ord: +s.nodeord, dir: +s.updowncd || 0, name: s.nodenm, lat: +s.gpslati, lng: +s.gpslong }))
       .filter(s => s.lat && s.lng).sort((a, b) => a.ord - b.ord);
     MapView.setRoute(stops);
+    if (!MOCK && stops.length > 1) roadShape(routeId, stops)
+      .then(lines => curBus && curBus.routeId === routeId && MapView.setRouteLines(lines))
+      .catch(e => console.warn("도로 경로 실패, 직선으로 표시", e));
     return stops;
   } catch (e) { MapView.setRoute([]); console.warn("노선 경로 오류", e); return []; }
 }
