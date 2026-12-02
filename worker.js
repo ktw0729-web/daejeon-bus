@@ -19,6 +19,13 @@ const TAGO_ROUTES = {
     city: true,
     ttl: 5,
   },
+  "/api/routestops": {
+    url: `${TAGO}/BusRouteInfoInqireService/getRouteAcctoThrghSttnList`,
+    params: ["routeId"],
+    city: true,
+    rows: "500",
+    ttl: 86400,
+  },
   "/api/buslocs": {
     url: `${TAGO}/BusLcInfoInqireService/getRouteAcctoBusLcList`,
     params: ["routeId"],
@@ -89,7 +96,7 @@ export default {
       if (TAGO_ROUTES[p]) {
         if (!env.DATA_GO_KR_KEY) return json({ error: "DATA_GO_KR_KEY 미설정" }, 500, c);
         const r = TAGO_ROUTES[p];
-        const q = new URLSearchParams({ serviceKey: env.DATA_GO_KR_KEY, _type: "json", numOfRows: "50", pageNo: "1" });
+        const q = new URLSearchParams({ serviceKey: env.DATA_GO_KR_KEY, _type: "json", numOfRows: r.rows || "50", pageNo: "1" });
         // 대전 경계의 세종(12) 정류장도 섞여 나오므로 cityCode는 숫자면 받아서 씀
         if (r.city) q.set("cityCode", /^\d{1,5}$/.test(need("cityCode") || "") ? need("cityCode") : CITY);
         for (const k of r.params) {
