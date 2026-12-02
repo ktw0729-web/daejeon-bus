@@ -12,7 +12,7 @@
 <style>
   *{box-sizing:border-box}
   body{margin:0;font-family:-apple-system,"Malgun Gothic","Apple SD Gothic Neo",sans-serif;font-size:15px;color:#1a1a1a;background:#f4f5f7}
-  #map{height:40vh;width:100%}
+  #map{height:62vh;width:100%}
   #panel{padding:12px;max-width:720px;margin:0 auto}
   .card{background:#fff;border-radius:12px;padding:12px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
   h2{font-size:15px;margin:0 0 8px;display:flex;justify-content:space-between;align-items:center;gap:8px}
@@ -77,6 +77,7 @@ const WORKER = (CONFIG.WORKER_URL || localStorage.getItem("workerUrl") || "").re
 const MOCK = !WORKER;
 if (MOCK) document.getElementById("mockbar").hidden = false;
 
+const DIR_COLOR = ["#dc2626", "#2563eb"]; // 0: 기점→종점(빨강), 1: 종점→기점(파랑)
 const plate4 = p => (String(p || "").match(/(\d{4})\s*$/) || [, String(p || "").slice(-4)])[1];
 
 // ===== 지도 (Leaflet + OpenStreetMap). 카카오맵으로 바꾸려면 이 객체만 교체 =====
@@ -87,7 +88,7 @@ const MapView = (() => {
   }).addTo(map);
   const layers = { me: L.layerGroup().addTo(map), stops: L.layerGroup().addTo(map),
                    buses: L.layerGroup().addTo(map), path: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map) };
-  const BUS_SVG = '<svg width="26" height="26" viewBox="0 0 24 24"><rect x="3" y="2" width="18" height="17" rx="3" fill="#dc2626" stroke="#fff" stroke-width="1.2"/><rect x="5" y="5" width="14" height="6" rx="1" fill="#e0f2fe"/><rect x="5" y="13" width="3" height="2" rx=".5" fill="#fde68a"/><rect x="16" y="13" width="3" height="2" rx=".5" fill="#fde68a"/><rect x="5" y="19" width="3" height="3" rx="1" fill="#111"/><rect x="16" y="19" width="3" height="3" rx="1" fill="#111"/></svg>';
+  const BUS_SVG = c => '<svg width="26" height="26" viewBox="0 0 24 24"><rect x="3" y="2" width="18" height="17" rx="3" fill="' + c + '" stroke="#fff" stroke-width="1.2"/><rect x="5" y="5" width="14" height="6" rx="1" fill="#e0f2fe"/><rect x="5" y="13" width="3" height="2" rx=".5" fill="#fde68a"/><rect x="16" y="13" width="3" height="2" rx=".5" fill="#fde68a"/><rect x="5" y="19" width="3" height="3" rx="1" fill="#111"/><rect x="16" y="19" width="3" height="3" rx="1" fill="#111"/></svg>';
   const color = { BUS: "#2563eb", SUBWAY: "#16a34a", WALKING: "#9ca3af" };
   return {
     setMe(lat, lng) { layers.me.clearLayers(); L.circleMarker([lat, lng], { radius: 8, color: "#2563eb", fillOpacity: .8 }).addTo(layers.me); map.setView([lat, lng], 16); },
@@ -98,7 +99,7 @@ const MapView = (() => {
     setBuses(list, fit = true) {
       layers.buses.clearLayers();
       list.forEach(b => L.marker([b.lat, b.lng], { zIndexOffset: 1000, icon: L.divIcon({ className: "bus-ico", iconSize: [0, 0],
-          html: `<div class="b"><span class="plate">${plate4(b.plate)}</span>${BUS_SVG}</div>` }) })
+          html: `<div class="b"><span class="plate" style="background:${b.color || "#111827"}">${plate4(b.plate)}</span>${BUS_SVG(b.color || DIR_COLOR[0])}</div>` }) })
         .addTo(layers.buses).bindTooltip(`${b.route}번 ${plate4(b.plate)}${b.at ? " · " + b.at : ""}`));
       if (fit && list.length && !layers.route.getLayers().length) map.fitBounds(L.latLngBounds(list.map(b => [b.lat, b.lng])).pad(0.3));
     },
@@ -109,9 +110,11 @@ const MapView = (() => {
     setRoute(stops) {
       layers.route.clearLayers();
       if (!stops.length) return;
-      const pts = stops.map(s => [s.lat, s.lng]);
-      L.polyline(pts, { color: "#2563eb", weight: 5, opacity: .7 }).addTo(layers.route);
-      stops.forEach(s => L.circleMarker([s.lat, s.lng], { radius: 3, color: "#2563eb", weight: 1, fillColor: "#fff", fillOpacity: 1 })
+      for (const d of [0, 1]) {
+        const seg = stops.filter(s => (s.dir || 0) === d);
+        if (seg.length > 1) L.polyline(seg.map(s => [s.lat, s.lng]), { color: DIR_COLOR[d], weight: 5, opacity: .45 }).addTo(layers.route);
+      }
+      stops.forEach(s => L.circleMarker([s.lat, s.lng], { radius: 3, color: DIR_COLOR[s.dir || 0], weight: 1, fillColor: "#fff", fillOpacity: 1 })
         .addTo(layers.route).bindTooltip(`${s.ord}. ${s.name}`));
     },
     fitPoints(pts, maxZoom = 17) {
@@ -157,8 +160,8 @@ function mock(path) {
   if (path === "/api/routestops") return wrap([
     { nodeid: "DJB8001", nodeord: 1, nodenm: "대전시청(데모)", gpslati: 36.3512, gpslong: 127.3850 },
     { nodeord: 2, nodenm: "둔산동(데모)", gpslati: 36.3535, gpslong: 127.3880 },
-    { nodeord: 3, nodenm: "샘머리(데모)", gpslati: 36.3560, gpslong: 127.3900 },
-    { nodeord: 4, nodenm: "대전역(데모)", gpslati: 36.3600, gpslong: 127.3960 }]);
+    { nodeord: 3, updowncd: 1, nodenm: "샘머리(데모)", gpslati: 36.3560, gpslong: 127.3900 },
+    { nodeord: 4, updowncd: 1, nodenm: "대전역(데모)", gpslati: 36.3600, gpslong: 127.3960 }]);
   if (path === "/api/buslocs") return wrap([
     { routenm: "102", gpslati: 36.3535, gpslong: 127.3880, vehicleno: "데모1234", nodeord: 2 },
     { routenm: "102", gpslati: 36.3560, gpslong: 127.3900, vehicleno: "데모5678", nodeord: 3 }]);
@@ -241,6 +244,9 @@ async function showBuses(routeId, routeNo, city = 25, refresh = false) {
     const buses = toArr(await api("/api/buslocs", { routeId, cityCode: city }))
       .map(b => ({ route: b.routenm || routeNo, plate: b.vehicleno, at: b.nodenm, ord: +b.nodeord, lat: +b.gpslati, lng: +b.gpslong }));
     if (!buses.length) { MapView.setBuses([], false); if (routeP) await routeP; renderRouteInfo([], refresh); if (!refresh) $("busStop").hidden = $("busRefresh").hidden = false; return; }
+    if (routeP) await routeP;
+    const rstops = routeCache[routeId] || [];
+    buses.forEach(b => { const s = rstops.find(x => x.ord === b.ord) || rstops.find(x => x.name === b.at); b.dir = s ? s.dir : 0; b.color = DIR_COLOR[b.dir]; });
     MapView.setBuses(buses, false);
     const t = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     if (routeP) await routeP;
@@ -291,8 +297,9 @@ async function renderRouteInfo(buses, refresh) {
       <dt>첫차 / 막차</dt><dd>${hhmm(info.startvehicletime)} / ${hhmm(info.endvehicletime)}</dd>
       <dt>배차간격</dt><dd>평일 ${minTxt(info.intervaltime)} · 토 ${minTxt(info.intervalsattime)} · 일 ${minTxt(info.intervalsuntime)}</dd>
       <dt>운행 중</dt><dd>${buses.length}대</dd>
+      <dt>방향</dt><dd><span style="color:${DIR_COLOR[0]}">■</span> ${esc(info.endnodenm || "종점")} 방면 ${buses.filter(b => !b.dir).length}대<br><span style="color:${DIR_COLOR[1]}">■</span> ${esc(info.startnodenm || "기점")} 방면 ${buses.filter(b => b.dir === 1).length}대</dd>
       <dt>정류장 수</dt><dd>${stops.length ? stops.length + "곳 · 약 " + (len / 1000).toFixed(1) + "km" : "-"}</dd>
-      ${my ? `<dt>내 정류장</dt><dd>${esc(my.name)} (${my.ord}번째)</dd><dt>가장 가까운 버스</dt><dd class="live">${near}</dd>` : ""}
+      ${my ? `<dt>내 정류장</dt><dd>${esc(my.name)} (${my.ord}번째 · <span style="color:${DIR_COLOR[my.dir || 0]}">${esc((my.dir ? info.startnodenm : info.endnodenm) || "")} 방면</span>)</dd><dt>가장 가까운 버스</dt><dd class="live">${near}</dd>` : ""}
     </dl>
     <div class="muted" style="margin-top:6px">${t} 기준 · ${auto}</div>`;
 }
@@ -300,7 +307,7 @@ const routeCache = {};
 async function loadRoute(routeId, city) {
   try {
     const stops = routeCache[routeId] ||= toArr(await api("/api/routestops", { routeId, cityCode: city }))
-      .map(s => ({ id: s.nodeid, ord: +s.nodeord, name: s.nodenm, lat: +s.gpslati, lng: +s.gpslong }))
+      .map(s => ({ id: s.nodeid, ord: +s.nodeord, dir: +s.updowncd || 0, name: s.nodenm, lat: +s.gpslati, lng: +s.gpslong }))
       .filter(s => s.lat && s.lng).sort((a, b) => a.ord - b.ord);
     MapView.setRoute(stops);
     return stops;
