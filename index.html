@@ -97,7 +97,9 @@ const MapView = (() => {
   const STOP_ICON = L.divIcon({ className: "stop-ico", iconSize: [18, 18], iconAnchor: [9, 9],
     html: '<div style="width:18px;height:18px;border-radius:50%;background:#16a34a;border:2px solid #fff;box-shadow:0 0 0 1px #16a34a;color:#fff;font:700 10px/14px sans-serif;text-align:center">B</div>' });
   const layers = { me: L.layerGroup().addTo(map), stops: L.layerGroup().addTo(map),
-                   buses: L.layerGroup().addTo(map), path: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), routeLine: L.layerGroup().addTo(map) };
+                   buses: L.layerGroup().addTo(map), path: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), routeLine: L.layerGroup().addTo(map), arrows: L.layerGroup().addTo(map) };
+  let curLines = [];
+  map.on("zoomend moveend", () => curLines.length && MapView.drawArrows());
   const BUS_SVG = c => '<svg width="26" height="26" viewBox="0 0 24 24"><rect x="3" y="2" width="18" height="17" rx="3" fill="' + c + '" stroke="#fff" stroke-width="1.2"/><rect x="5" y="5" width="14" height="6" rx="1" fill="#e0f2fe"/><rect x="5" y="13" width="3" height="2" rx=".5" fill="#fde68a"/><rect x="16" y="13" width="3" height="2" rx=".5" fill="#fde68a"/><rect x="5" y="19" width="3" height="3" rx="1" fill="#111"/><rect x="16" y="19" width="3" height="3" rx="1" fill="#111"/></svg>';
   const color = { BUS: "#2563eb", SUBWAY: "#16a34a", WALKING: "#9ca3af" };
   return {
@@ -129,26 +131,32 @@ const MapView = (() => {
     setRoute(stops, onRouteStop) {
       layers.route.clearLayers();
       if (!stops.length) { layers.routeLine.clearLayers(); return; }
-      layers.routeLine.clearLayers(); // 도로 경로가 올 때까지는 정류장 점만 표시 (직선 X)
+      layers.routeLine.clearLayers(); layers.arrows.clearLayers(); curLines = []; // 도로 경로가 올 때까지는 정류장 점만 표시 (직선 X)
       stops.forEach(s => L.circleMarker([s.lat, s.lng], { bubblingMouseEvents: false, radius: 5, color: DIR_COLOR[s.dir || 0], weight: 1, fillColor: "#fff", fillOpacity: 1 })
         .addTo(layers.route).bindTooltip(`${s.ord}. ${s.name}`).on("click", () => onRouteStop && onRouteStop(s)));
     },
     // 노선 선 (straight=true 면 정류장 직선 연결, 아니면 도로 경로)
     setRouteLines(lines) {
+      curLines = lines;
       layers.routeLine.clearLayers();
-      lines.forEach((pts, d) => {
-        if (pts.length < 2) return;
-        L.polyline(pts, { color: DIR_COLOR[d], weight: 5, opacity: .6, interactive: false }).addTo(layers.routeLine);
-        // 진행 방향 화살표 (약 600m마다)
-        let acc = 300;
+      lines.forEach((pts, d) => pts.length > 1 && L.polyline(pts, { color: DIR_COLOR[d], weight: 5, opacity: .6, interactive: false }).addTo(layers.routeLine));
+      this.drawArrows();
+    },
+    // 진행 방향 화살표: 화면에서 약 90px 간격 (확대할수록 촘촘, 축소하면 듬성)
+    drawArrows() {
+      layers.arrows.clearLayers();
+      const gap = 90 * 156543 * Math.cos(map.getCenter().lat * Math.PI / 180) / 2 ** map.getZoom();
+      const view = map.getBounds().pad(0.2);
+      curLines.forEach((pts, d) => {
+        let acc = gap / 2;
         for (let i = 1; i < pts.length; i++) {
           const seg = meter(pts[i - 1], pts[i]); acc += seg;
-          if (acc >= 600 && seg > 5) {
+          if (acc >= gap && seg > 3 && view.contains(pts[i])) {
             acc = 0;
             const deg = bearing(pts[i - 1], pts[i]);
             L.marker(pts[i], { interactive: false, icon: L.divIcon({ className: "dir-ico", iconSize: [14, 14], iconAnchor: [7, 7],
               html: `<div style="transform:rotate(${deg}deg);width:14px;height:14px;color:#fff;background:${DIR_COLOR[d]};border-radius:50%;font:700 10px/14px sans-serif;text-align:center;opacity:.9">▲</div>` }) })
-              .addTo(layers.routeLine);
+              .addTo(layers.arrows);
           }
         }
       });
