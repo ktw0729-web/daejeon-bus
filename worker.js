@@ -174,6 +174,80 @@ async function djTimetable(env, dir, day) {
   return out;
 }
 
+
+// ===== 접속 기록 (Cloudflare D1, 바인딩 이름 DB) =====
+let logReady = false;
+async function logDb(env) {
+  if (!env.DB) return null;
+  if (!logReady) {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, vid TEXT, ip TEXT, country TEXT, region TEXT, city TEXT, device TEXT, ua TEXT, ev TEXT, detail TEXT)").run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS logs_ts ON logs(ts)").run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS logs_vid ON logs(vid)").run();
+    logReady = true;
+  }
+  return env.DB;
+}
+const kstStr = (ms = Date.now()) => new Date(ms + 9 * 3600e3).toISOString().replace("T", " ").slice(0, 19);
+const maskIp = ip => !ip ? "" : ip.includes(".") ? ip.split(".").slice(0, 2).join(".") + ".x.x" : ip.split(":").slice(0, 3).join(":") + ":…";
+function deviceOf(ua) {
+  const os = /Android/i.test(ua) ? "안드로이드" : /iPhone|iPad|iPod/i.test(ua) ? "iOS" : /Windows/i.test(ua) ? "윈도우" : /Mac OS X/i.test(ua) ? "맥" : /Linux/i.test(ua) ? "리눅스" : "기타";
+  const br = /SamsungBrowser/i.test(ua) ? "삼성인터넷" : /NAVER/i.test(ua) ? "네이버앱" : /KAKAOTALK/i.test(ua) ? "카카오톡" : /Edg\//i.test(ua) ? "엣지" : /Whale/i.test(ua) ? "웨일" : /Chrome|CriOS/i.test(ua) ? "크롬" : /Firefox|FxiOS/i.test(ua) ? "파이어폭스" : /Safari/i.test(ua) ? "사파리" : "기타";
+  return os + " · " + br + (/Mobi|Android|iPhone/i.test(ua) ? " · 모바일" : "");
+}
+async function writeLog(env, req, ev, detail, vid) {
+  const db = await logDb(env); if (!db) return;
+  const cf = req.cf || {}, ua = req.headers.get("User-Agent") || "";
+  await db.prepare("INSERT INTO logs (ts,vid,ip,country,region,city,device,ua,ev,detail) VALUES (?,?,?,?,?,?,?,?,?,?)")
+    .bind(kstStr(), String(vid || "").slice(0, 40), maskIp(req.headers.get("CF-Connecting-IP")), cf.country || "", cf.region || "", cf.city || "",
+      deviceOf(ua), ua.slice(0, 200), String(ev || "").slice(0, 30), String(detail || "").slice(0, 200)).run();
+  if (Math.random() < 0.02) await db.prepare("DELETE FROM logs WHERE ts < ?").bind(kstStr(Date.now() - 90 * 864e5)).run(); // 90일 보관
+}
+const EV_KO = { open: "접속", stop: "정류장 선택", bus: "버스 위치", search: "정류장 검색", subway: "지하철", city: "도시 변경", me: "내 위치" };
+const h = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+async function adminPage(env, url) {
+  const db = await logDb(env);
+  if (!db) return new Response("D1(DB) 바인딩이 없습니다", { status: 500 });
+  const today = kstStr().slice(0, 10), d7 = kstStr(Date.now() - 6 * 864e5).slice(0, 10), d14 = kstStr(Date.now() - 13 * 864e5).slice(0, 10);
+  const vid = url.searchParams.get("vid") || "";
+  const one = async (sql, ...b) => (await db.prepare(sql).bind(...b).first()) || {};
+  const all = async (sql, ...b) => (await db.prepare(sql).bind(...b).all()).results || [];
+  const tot = await one("SELECT COUNT(*) n, COUNT(DISTINCT vid) u FROM logs");
+  const td = await one("SELECT COUNT(*) n, COUNT(DISTINCT vid) u FROM logs WHERE ts >= ?", today);
+  const wk = await one("SELECT COUNT(DISTINCT vid) u FROM logs WHERE ts >= ?", d7);
+  const daily = await all("SELECT substr(ts,1,10) d, COUNT(*) n, COUNT(DISTINCT vid) u FROM logs WHERE ts >= ? GROUP BY d ORDER BY d DESC", d14);
+  const evs = await all("SELECT ev, COUNT(*) n FROM logs WHERE ts >= ? GROUP BY ev ORDER BY n DESC", d7);
+  const devs = await all("SELECT vid, MIN(ts) f, MAX(ts) l, COUNT(*) n, MAX(device) device, MAX(city) city, MAX(region) region, MAX(ip) ip FROM logs GROUP BY vid ORDER BY l DESC LIMIT 100");
+  const recent = vid ? await all("SELECT * FROM logs WHERE vid = ? ORDER BY id DESC LIMIT 300", vid) : await all("SELECT * FROM logs ORDER BY id DESC LIMIT 200");
+  const tbl = (cols, rows) => `<table><tr>${cols.map(c => `<th>${c[0]}</th>`).join("")}</tr>${rows.map(r => `<tr>${cols.map(c => `<td>${c[1](r)}</td>`).join("")}</tr>`).join("")}</table>`;
+  const vlink = v => `<a href="?vid=${encodeURIComponent(v)}">${h(String(v).slice(0, 8))}</a>`;
+  const body = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>접속 기록 · 전국 버스</title>
+<style>body{font-family:-apple-system,"Malgun Gothic",sans-serif;margin:0;padding:12px;background:#f4f5f7;color:#1a1a1a;font-size:14px}
+h1{font-size:18px;margin:4px 0 12px}h2{font-size:15px;margin:18px 0 6px}.cards{display:flex;gap:8px;flex-wrap:wrap}
+.c{background:#fff;border-radius:10px;padding:10px 14px;box-shadow:0 1px 3px rgba(0,0,0,.08);min-width:120px}.c b{display:block;font-size:22px}
+table{border-collapse:collapse;width:100%;background:#fff;border-radius:10px;overflow:hidden;font-size:13px}th,td{padding:6px 8px;border-bottom:1px solid #eee;text-align:left;vertical-align:top}
+th{background:#f8fafc;color:#475569;white-space:nowrap}.wrap{overflow-x:auto}a{color:#2563eb}.muted{color:#667;font-size:12px}</style></head><body>
+<h1>전국 버스 · 접속 기록</h1>
+<div class="cards"><div class="c">오늘 접속 기기<b>${td.u || 0}</b></div><div class="c">오늘 기록<b>${td.n || 0}</b></div>
+<div class="c">최근 7일 기기<b>${wk.u || 0}</b></div><div class="c">전체 기기 / 기록<b>${tot.u || 0} / ${tot.n || 0}</b></div></div>
+<h2>날짜별 (최근 14일)</h2><div class="wrap">${tbl([["날짜", r => h(r.d)], ["기기 수", r => r.u], ["기록 수", r => r.n]], daily)}</div>
+<h2>기능별 사용 (최근 7일)</h2><div class="wrap">${tbl([["기능", r => h(EV_KO[r.ev] || r.ev)], ["횟수", r => r.n]], evs)}</div>
+<h2>기기별 (최근 접속 순, 100대)</h2><div class="muted">기기 ID는 브라우저마다 무작위로 만든 값이에요. 누르면 그 기기의 기록만 봐요.</div>
+<div class="wrap">${tbl([["기기", r => vlink(r.vid)], ["종류", r => h(r.device)], ["지역", r => h([r.city, r.region].filter(Boolean).join(", "))], ["IP(일부)", r => h(r.ip)], ["처음", r => h(r.f)], ["마지막", r => h(r.l)], ["기록", r => r.n]], devs)}</div>
+<h2>${vid ? "기기 " + h(vid.slice(0, 8)) + " 기록 <a href='?'>(전체 보기)</a>" : "최근 기록 200건"}</h2>
+<div class="wrap">${tbl([["시간(KST)", r => h(r.ts)], ["기능", r => h(EV_KO[r.ev] || r.ev)], ["내용", r => h(r.detail)], ["기기", r => vlink(r.vid)], ["종류", r => h(r.device)], ["지역", r => h([r.city, r.region, r.country].filter(Boolean).join(", "))], ["IP(일부)", r => h(r.ip)]], recent)}</div>
+<p class="muted">기록은 90일 동안 보관돼요. IP는 앞 두 자리만 저장해요.</p></body></html>`;
+  return new Response(body, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+}
+function adminAuthOk(env, req) {
+  const a = req.headers.get("Authorization") || "";
+  if (!env.ADMIN_PASSWORD || !a.startsWith("Basic ")) return false;
+  let dec = ""; try { dec = atob(a.slice(6)); } catch (e) { return false; }
+  const i = dec.indexOf(":"), user = dec.slice(0, i), pw = dec.slice(i + 1);
+  if (user !== "admin" || pw.length !== env.ADMIN_PASSWORD.length) return false;
+  let diff = 0; for (let k = 0; k < pw.length; k++) diff |= pw.charCodeAt(k) ^ env.ADMIN_PASSWORD.charCodeAt(k);
+  return diff === 0;
+}
+
 function cors(env, req) {
   const origin = req.headers.get("Origin") || "";
   const allowed = (env.ALLOWED_ORIGIN || "").split(",").map(s => s.trim()).filter(Boolean);
@@ -211,6 +285,12 @@ async function cached(ctx, req, ttl, fetcher) {
 
 export default {
   async fetch(req, env, ctx) {
+    const u0 = new URL(req.url);
+    // --- 관리자 페이지 (Basic 인증) ---
+    if (u0.pathname === "/admin") {
+      if (!adminAuthOk(env, req)) return new Response("로그인이 필요합니다", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="bus-admin", charset="UTF-8"' } });
+      try { return await adminPage(env, u0); } catch (e) { return new Response("오류: " + e, { status: 500 }); }
+    }
     const c = cors(env, req);
     if (!c) return json({ error: "forbidden origin" }, 403, {});
     if (req.method === "OPTIONS") {
@@ -231,10 +311,17 @@ export default {
           dataGoKrKey: !!env.DATA_GO_KR_KEY,
           seoulSubwayKey: !!env.SEOUL_SUBWAY_KEY,
           seoulOpenKey: !!env.SEOUL_OPEN_KEY,
+          logDb: !!env.DB,
+          adminPassword: !!env.ADMIN_PASSWORD,
           allowedOrigin: env.ALLOWED_ORIGIN || null,
         }, 200, c);
       }
 
+      // --- 접속 기록 ---
+      if (p === "/api/log") {
+        ctx.waitUntil(writeLog(env, req, need("ev"), need("d"), need("vid")).catch(e => console.log("log error", String(e))));
+        return json({ ok: true }, 200, c);
+      }
       // --- 지하철 시간표 (여러 역 묶음, 최대 22역) ---
       if (p === "/api/subtt") {
         const ids = String(need("ids") || "").split(",").filter(x => /^MTR[A-Z0-9]{3,12}$/.test(x)).slice(0, 22);
