@@ -205,6 +205,17 @@ async function writeLog(env, req, ev, detail, vid, loc) {
 }
 const EV_KO = { open: "접속", stop: "정류장 선택", bus: "버스 위치", search: "정류장 검색", subway: "지하철", city: "도시 변경", me: "내 위치" };
 const h = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// IP 추정 지역(영문) → 한글
+const KR_REGION = {"seoul":"서울","busan":"부산","daegu":"대구","incheon":"인천","gwangju":"광주","daejeon":"대전","ulsan":"울산","sejong":"세종","sejong-si":"세종","gyeonggi-do":"경기","gyeonggi":"경기","gangwon-do":"강원","gangwon":"강원","gangwon state":"강원","chungcheongbuk-do":"충북","north chungcheong":"충북","chungcheongnam-do":"충남","south chungcheong":"충남","jeollabuk-do":"전북","north jeolla":"전북","jeonbuk state":"전북","jeollanam-do":"전남","south jeolla":"전남","gyeongsangbuk-do":"경북","north gyeongsang":"경북","gyeongsangnam-do":"경남","south gyeongsang":"경남","jeju-do":"제주","jeju":"제주","jeju-teukbyeoljachido":"제주"};
+const KR_CITY = {"seoul":"서울","busan":"부산","daegu":"대구","incheon":"인천","gwangju":"광주","daejeon":"대전","ulsan":"울산","sejong":"세종","suwon":"수원","seongnam":"성남","yongin":"용인","goyang":"고양","bucheon":"부천","ansan":"안산","anyang":"안양","namyangju":"남양주","hwaseong":"화성","pyeongtaek":"평택","uijeongbu":"의정부","siheung":"시흥","paju":"파주","gimpo":"김포","gwangmyeong":"광명","gunpo":"군포","hanam":"하남","osan":"오산","icheon":"이천","anseong":"안성","uiwang":"의왕","yangju":"양주","pocheon":"포천","yeoju":"여주","guri":"구리","gwacheon":"과천","dongducheon":"동두천","gapyeong":"가평","yangpyeong":"양평","yeoncheon":"연천","chuncheon":"춘천","wonju":"원주","gangneung":"강릉","donghae":"동해","sokcho":"속초","samcheok":"삼척","taebaek":"태백","cheongju":"청주","chungju":"충주","jecheon":"제천","eumseong":"음성","jincheon":"진천","okcheon":"옥천","yeongdong":"영동","boeun":"보은","goesan":"괴산","danyang":"단양","jeungpyeong":"증평","cheonan":"천안","asan":"아산","seosan":"서산","dangjin":"당진","gongju":"공주","nonsan":"논산","boryeong":"보령","gyeryong":"계룡","geumsan":"금산","buyeo":"부여","hongseong":"홍성","yesan":"예산","taean":"태안","seocheon":"서천","cheongyang":"청양","jeonju":"전주","iksan":"익산","gunsan":"군산","jeongeup":"정읍","namwon":"남원","gimje":"김제","wanju":"완주","mokpo":"목포","yeosu":"여수","suncheon":"순천","naju":"나주","gwangyang":"광양","yeonggwang":"영광","muan":"무안","haenam":"해남","damyang":"담양","hwasun":"화순","goheung":"고흥","yeongam":"영암","boseong":"보성","pohang":"포항","gyeongju":"경주","gumi":"구미","gimcheon":"김천","andong":"안동","yeongju":"영주","yeongcheon":"영천","sangju":"상주","mungyeong":"문경","gyeongsan":"경산","chilgok":"칠곡","changwon":"창원","gimhae":"김해","jinju":"진주","yangsan":"양산","geoje":"거제","tongyeong":"통영","sacheon":"사천","miryang":"밀양","jeju city":"제주","jeju":"제주","seogwipo":"서귀포"};
+function korArea(city, region, country) {
+  const k = s => String(s || "").trim().toLowerCase().replace(/-(si|gun|gu)$/, "");
+  const c = KR_CITY[k(city)] || city || "", r = KR_REGION[String(region || "").trim().toLowerCase()] || region || "";
+  const parts = [r, c && c !== r ? c : ""].filter(Boolean);
+  if (country && country !== "KR") parts.push(country);
+  return parts.join(" ");
+}
 async function adminPage(env, url) {
   const db = await logDb(env);
   if (!db) return new Response("D1(DB) 바인딩이 없습니다", { status: 500 });
@@ -233,9 +244,9 @@ th{background:#f8fafc;color:#475569;white-space:nowrap}.wrap{overflow-x:auto}a{c
 <h2>날짜별 (최근 14일)</h2><div class="wrap">${tbl([["날짜", r => h(r.d)], ["기기 수", r => r.u], ["기록 수", r => r.n]], daily)}</div>
 <h2>기능별 사용 (최근 7일)</h2><div class="wrap">${tbl([["기능", r => h(EV_KO[r.ev] || r.ev)], ["횟수", r => r.n]], evs)}</div>
 <h2>기기별 (최근 접속 순, 100대)</h2><div class="muted">기기 ID는 브라우저마다 무작위로 만든 값이에요. 누르면 그 기기의 기록만 봐요.</div>
-<div class="wrap">${tbl([["기기", r => vlink(r.vid)], ["종류", r => h(r.device)], ["위치(앱)", r => h(r.loc || "-")], ["IP 추정 지역", r => `<span class="muted">${h([r.city, r.region].filter(Boolean).join(", "))}</span>`], ["IP(일부)", r => h(r.ip)], ["처음", r => h(r.f)], ["마지막", r => h(r.l)], ["기록", r => r.n]], devs)}</div>
+<div class="wrap">${tbl([["기기", r => vlink(r.vid)], ["종류", r => h(r.device)], ["위치(앱)", r => h(r.loc || "-")], ["IP 추정 지역", r => `<span class="muted">${h(korArea(r.city, r.region))}</span>`], ["IP(일부)", r => h(r.ip)], ["처음", r => h(r.f)], ["마지막", r => h(r.l)], ["기록", r => r.n]], devs)}</div>
 <h2>${vid ? "기기 " + h(vid.slice(0, 8)) + " 기록 <a href='?'>(전체 보기)</a>" : "최근 기록 200건"}</h2>
-<div class="wrap">${tbl([["시간(KST)", r => h(r.ts)], ["기능", r => h(EV_KO[r.ev] || r.ev)], ["내용", r => h(r.detail)], ["기기", r => vlink(r.vid)], ["종류", r => h(r.device)], ["위치(앱)", r => h(r.loc || "-")], ["IP 추정 지역", r => `<span class="muted">${h([r.city, r.region].filter(Boolean).join(", "))}</span>`], ["IP(일부)", r => h(r.ip)]], recent)}</div>
+<div class="wrap">${tbl([["시간(KST)", r => h(r.ts)], ["기능", r => h(EV_KO[r.ev] || r.ev)], ["내용", r => h(r.detail)], ["기기", r => vlink(r.vid)], ["종류", r => h(r.device)], ["위치(앱)", r => h(r.loc || "-")], ["IP 추정 지역", r => `<span class="muted">${h(korArea(r.city, r.region, r.country))}</span>`], ["IP(일부)", r => h(r.ip)]], recent)}</div>
 <p class="muted">위치(앱)는 웹에서 쓰던 도시와 '내 위치'를 눌렀을 때 가장 가까운 정류장이에요. IP 추정 지역은 통신사 사정으로 실제와 다를 수 있어요(특히 휴대폰 데이터).<br>기록은 90일 동안 보관돼요. IP는 앞 두 자리만 저장해요. · <a href="?logout">로그아웃</a></p></body></html>`;
   return new Response(body, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
 }
