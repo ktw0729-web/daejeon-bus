@@ -135,6 +135,27 @@ async function subwayPositions(env, line) {
     dest: t.statnTnm, status: +t.trainSttus, express: +t.directAt, last: +t.lstcarAt, time: t.recptnDt }));
 }
 
+// ===== 대전 1호선 시간표 (TAGO 지하철정보) → 시간표 기반 위치 추정용 =====
+async function djTimetable(env, dir, day) {
+  const out = [];
+  for (let i = 1; i <= 22; i++) {
+    const id = "MTRDJ1" + String(i).padStart(4, "0");
+    const q = new URLSearchParams({ serviceKey: env.DATA_GO_KR_KEY, _type: "json", numOfRows: "500", pageNo: "1",
+      subwayStationId: id, dailyTypeCode: day, upDownTypeCode: dir });
+    let rows = null;
+    for (let k = 0; k < 2 && rows === null; k++) {
+      try {
+        const j = await (await fetch(`https://apis.data.go.kr/1613000/SubwayInfo/GetSubwaySttnAcctoSchdulList?${q}`)).json();
+        if (j.response.header.resultCode === "00") { const it = j.response.body.items && j.response.body.items.item; rows = it ? [].concat(it) : []; }
+      } catch (e) {}
+    }
+    if (rows === null) throw new Error("시간표 조회 실패 " + id);
+    const sec = s => { s = String(s || "").padStart(6, "0"); return +s.slice(0, 2) * 3600 + +s.slice(2, 4) * 60 + +s.slice(4, 6); };
+    out.push(rows.map(r => [sec(+r.depTime ? r.depTime : r.arrTime), +String(r.endSubwayStationId).slice(-2)]).sort((a, b) => a[0] - b[0]));
+  }
+  return out;
+}
+
 function cors(env, req) {
   const origin = req.headers.get("Origin") || "";
   const allowed = (env.ALLOWED_ORIGIN || "").split(",").map(s => s.trim()).filter(Boolean);
@@ -196,6 +217,12 @@ export default {
         }, 200, c);
       }
 
+      // --- 대전 1호선 시간표 ---
+      if (p === "/api/djsubway") {
+        const dir = need("dir") === "U" ? "U" : "D", day = ["01", "02", "03"].includes(need("day")) ? need("day") : "01";
+        const res = await cached(ctx, req, 86400, async () => new Response(JSON.stringify({ response: { header: { resultCode: "00" }, body: { items: await djTimetable(env, dir, day) } } })));
+        return json(await res.text(), res.status, c);
+      }
       // --- 수도권 지하철 ---
       if (p === "/api/subway/stations") {
         const res = await cached(ctx, req, 7 * 86400, async () => new Response(JSON.stringify({ response: { header: { resultCode: "00" }, body: { items: await subwayStations(env) } } })));

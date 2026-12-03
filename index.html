@@ -144,7 +144,7 @@ const MapView = (() => {
     // 지하철 열차 표시
     setTrains(list, color, fit) {
       layers.trains.clearLayers();
-      const ST = ["진입", "도착", "출발", "전역 출발"];
+      const ST = ["진입", "도착", "출발", "전역 출발"]; // 9: 대전 시간표 추정
       list.forEach(t => L.marker([t.lat, t.lng], { zIndexOffset: 900, icon: L.divIcon({ className: "bus-ico", iconSize: [0, 0],
           html: `<div class="b"><span class="plate" style="background:${color}">${t.express ? "급 " : ""}${t.trainNo} → ${t.destShort}</span>${TRAIN_SVG(color)}</div>` }) })
         .addTo(layers.trains).bindTooltip(`${t.line} ${t.trainNo}열차 · ${t.station} ${ST[t.status] || ""} · ${t.dest}행 · ${t.updn ? "하행/외선" : "상행/내선"}${t.last ? " · 막차" : ""}`));
@@ -324,6 +324,54 @@ const SUBWAY_ROUTES = { "1호선": ["1호선", "경부선", "경원선", "경인
   "7호선": ["7호선", "7호선(인천)"], "8호선": ["8호선", "별내선"], "9호선": ["9호선", "9호선(연장)"], "경의중앙선": ["경의중앙선", "중앙선"],
   "공항철도": ["공항철도1호선"], "수인분당선": ["분당선", "수인선"], "신분당선": ["신분당선", "신분당선(연장)", "신분당선(연장2)"], "GTX-A": ["수도권 광역급행철도"] };
 let stationIdx = null, subTimer = null, curLine = "";
+// ===== 대전 1호선: 실시간 API가 없어 시간표로 현재 위치를 추정 =====
+const DJ_LINE = "대전 1호선";
+const DJ_COLOR = "#0D9B4A";
+const DJ_ST = [["판암",36.31715,127.45782],["신흥",36.31933,127.44949],["대동",36.32937,127.4423],["대전역",36.33196,127.43196],["중앙로",36.32882,127.42496],["중구청",36.32422,127.41854],["서대전네거리",36.32268,127.41051],["오룡",36.3289,127.40489],["용문",36.33824,127.39378],["탄방",36.34621,127.38522],["시청",36.35128,127.38842],["정부청사",36.35765,127.38137],["갈마",36.35732,127.3732],["월평",36.35858,127.3615],["갑천",36.35479,127.35489],["유성온천",36.35362,127.34101],["구암",36.35624,127.33236],["현충원",36.35949,127.3207],["월드컵경기장",36.36771,127.31704],["노은",36.37445,127.31799],["지족",36.38482,127.32015],["반석",36.39183,127.31468]];
+const djCache = {};
+function kstNow() { const d = new Date(Date.now() + 9 * 3600e3); return { sec: d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds(), dow: d.getUTCDay() }; }
+function djDayType() { const k = kstNow(); const dow = k.sec < 3 * 3600 ? (k.dow + 6) % 7 : k.dow; return dow === 6 ? "02" : dow === 0 ? "03" : "01"; }
+async function djTable(dir) {
+  const key = dir + djDayType();
+  return djCache[key] ||= (await api("/api/djsubway", { dir, day: djDayType() })).response.body.items;
+}
+function djEstimate(tt, dir, nowSec) {
+  const N = DJ_ST.length, adj = s => s < 3 * 3600 ? s + 86400 : s, now = adj(nowSec);
+  const seq = dir === "D" ? [...Array(N).keys()] : [...Array(N).keys()].reverse();
+  const T = tt.map(rows => rows.map(([s, dest]) => [adj(s), dest]).sort((a, b) => a[0] - b[0]));
+  const out = [];
+  for (let k = 0; k < N - 1; k++) {
+    const a = seq[k], b = seq[k + 1];
+    const ta = T[a].filter(r => r[1] !== a + 1), tb = T[b].map(r => r[0]);
+    if (!ta.length || !tb.length) continue;
+    // 역 사이 소요시간 = 앞역 출발 → 다음역 출발 간격의 중앙값
+    const gaps = ta.slice(0, 40).map(([d]) => { const n = tb.find(x => x >= d + 20); return n ? n - d : null; }).filter(g => g && g < 900).sort((x, y) => x - y);
+    const travel = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 120;
+    for (const [d, dest] of ta) {
+      const e = now - d;
+      if (e >= 0 && e < travel) {
+        const f = e / travel, A = DJ_ST[a], B = DJ_ST[b];
+        const hh = String(Math.floor(d / 3600) % 24).padStart(2, "0") + ":" + String(Math.floor(d / 60) % 60).padStart(2, "0");
+        out.push({ line: DJ_LINE, trainNo: "추정", station: `${A[0]}→${B[0]} 사이 (${A[0]} ${hh} 출발)`, status: 9, updn: dir === "U" ? 0 : 1,
+          dest: DJ_ST[dest - 1][0], destShort: DJ_ST[dest - 1][0], express: 0, last: 0,
+          lat: A[1] + (B[1] - A[1]) * f, lng: A[2] + (B[2] - A[2]) * f });
+      }
+    }
+  }
+  return out;
+}
+async function loadDjTrains(fit) {
+  try {
+    const [tD, tU] = await Promise.all([djTable("D"), djTable("U")]);
+    if (curLine !== DJ_LINE) return;
+    const sec = kstNow().sec;
+    const list = [...djEstimate(tD, "D", sec), ...djEstimate(tU, "U", sec)];
+    MapView.setTrains(list, DJ_COLOR, fit && list.length ? true : false);
+    if (fit && !list.length) MapView.fitPoints(DJ_ST.map(s => [s[1], s[2]]), 13);
+    const tm = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    $("subInfo").innerHTML = `<span class="badge" style="background:${DJ_COLOR}">${DJ_LINE}</span> 운행 ${list.length}대 (시간표 기반 추정) · ${tm} 기준 · 20초마다 갱신` + (list.length ? "" : " · 지금은 운행 시간이 아니에요");
+  } catch (e) { $("subInfo").textContent = "대전 1호선 오류: " + e.message; }
+}
 const sNorm = n => String(n || "").replace(/\(.*?\)/g, "").replace(/역$/, "").replace(/(종착|지선)$/, "").replace(/[\s.·]/g, "");
 function stationPos(line, name) {
   const n = sNorm(name), routes = SUBWAY_ROUTES[line] || [line];
@@ -331,6 +379,7 @@ function stationPos(line, name) {
 }
 async function loadTrains(fit) {
   const line = curLine; if (!line) return;
+  if (line === DJ_LINE) return loadDjTrains(fit);
   try {
     if (!stationIdx) stationIdx = (await api("/api/subway/stations")).response.body.items;
     const raw = (await api("/api/subway/pos", { line })).response.body.items;
@@ -354,7 +403,7 @@ function setLine(line, fit = true) {
   loadTrains(fit);
   subTimer = setInterval(() => loadTrains(false), 20000);
 }
-$("subwaySel").innerHTML = '<option value="">지하철 실시간: 끄기</option>' + Object.keys(SUBWAY_COLOR).map(l => `<option value="${l}">${l} 실시간</option>`).join("");
+$("subwaySel").innerHTML = '<option value="">지하철 실시간: 끄기</option>' + `<option value="${DJ_LINE}">${DJ_LINE} (시간표 추정)</option>` + Object.keys(SUBWAY_COLOR).map(l => `<option value="${l}">${l} 실시간</option>`).join("");
 $("subwaySel").onchange = () => setLine($("subwaySel").value);
 if (!MOCK && localStorage.getItem("subwayLine")) { $("subwaySel").value = localStorage.getItem("subwayLine"); setLine($("subwaySel").value, false); }
 
