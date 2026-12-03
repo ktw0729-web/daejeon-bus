@@ -40,6 +40,8 @@
   .rinfo dt{color:#667}
   .rinfo dd{margin:0;font-weight:600}
   .rhead{display:flex;align-items:center;gap:6px;margin-bottom:8px;font-size:16px;font-weight:700}
+  .rail-btn{padding:7px 10px;border:2px solid rgba(0,0,0,.2);border-radius:8px;background:#fff;color:#222;font-size:13px;font-weight:600;cursor:pointer}
+  .rail-btn.on{background:#1e3a8a;color:#fff}
   .bus-ico{background:none;border:0}
   .bus-ico .b{display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-100%);position:absolute;left:0;top:0}
   .bus-ico .plate{background:#111827;color:#fff;font:700 11px/1 sans-serif;padding:2px 4px;border-radius:4px;margin-bottom:1px;white-space:nowrap}
@@ -101,6 +103,17 @@ const MapView = (() => {
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19, attribution: "© OpenStreetMap"
   }).addTo(map);
+  // 지하철·철도 노선 겹쳐 보기 (OpenRailwayMap, 전국)
+  const rail = L.tileLayer("https://{s}.tiles.openrailwaymap.org/standard/{z}/{x}/{y}.png", {
+    subdomains: "abc", maxZoom: 19, opacity: .8, attribution: '© <a href="https://www.openrailwaymap.org/" target="_blank">OpenRailwayMap</a>' });
+  const RailBtn = L.Control.extend({ options: { position: "topright" }, onAdd() {
+    const b = L.DomUtil.create("button", "rail-btn");
+    const sync = () => { const on = map.hasLayer(rail); b.textContent = on ? "지하철 노선 끄기" : "지하철 노선 보기"; b.classList.toggle("on", on); };
+    L.DomEvent.disableClickPropagation(b);
+    b.onclick = () => { map.hasLayer(rail) ? map.removeLayer(rail) : rail.addTo(map); localStorage.setItem("rail", map.hasLayer(rail) ? "1" : "0"); sync(); };
+    if (localStorage.getItem("rail") !== "0") rail.addTo(map);
+    sync(); return b; } });
+  new RailBtn().addTo(map);
   const shown = new Set();
   const STOP_ICON = L.divIcon({ className: "stop-ico", iconSize: [18, 18], iconAnchor: [9, 9],
     html: '<div style="width:18px;height:18px;border-radius:50%;background:#16a34a;border:2px solid #fff;box-shadow:0 0 0 1px #16a34a;color:#fff;font:700 10px/14px sans-serif;text-align:center">B</div>' });
