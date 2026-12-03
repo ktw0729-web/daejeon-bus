@@ -135,6 +135,24 @@ async function subwayPositions(env, line) {
     dest: t.statnTnm, status: +t.trainSttus, express: +t.directAt, last: +t.lstcarAt, time: t.recptnDt }));
 }
 
+// ===== 지하철 시간표 (TAGO 지하철정보, 전국) → 시간표 기반 위치 추정용 =====
+async function subTimetable(env, ids, dir, day) {
+  const sec = s => { s = String(s || "").padStart(6, "0"); return +s.slice(0, 2) * 3600 + +s.slice(2, 4) * 60 + +s.slice(4, 6); };
+  const out = {};
+  for (const id of ids) {
+    const q = new URLSearchParams({ serviceKey: env.DATA_GO_KR_KEY, _type: "json", numOfRows: "500", pageNo: "1", subwayStationId: id, dailyTypeCode: day, upDownTypeCode: dir });
+    let rows = null;
+    for (let k = 0; k < 2 && rows === null; k++) {
+      try {
+        const j = await (await fetch(`https://apis.data.go.kr/1613000/SubwayInfo/GetSubwaySttnAcctoSchdulList?${q}`)).json();
+        if (j.response.header.resultCode === "00") { const it = j.response.body.items && j.response.body.items.item; rows = it ? [].concat(it) : []; }
+      } catch (e) {}
+    }
+    if (rows === null) throw new Error("시간표 조회 실패 " + id);
+    out[id] = rows.map(r => [sec(+r.depTime ? r.depTime : r.arrTime), r.endSubwayStationId]).sort((a, b) => a[0] - b[0]);
+  }
+  return out;
+}
 // ===== 대전 1호선 시간표 (TAGO 지하철정보) → 시간표 기반 위치 추정용 =====
 async function djTimetable(env, dir, day) {
   const out = [];
@@ -217,6 +235,14 @@ export default {
         }, 200, c);
       }
 
+      // --- 지하철 시간표 (여러 역 묶음, 최대 22역) ---
+      if (p === "/api/subtt") {
+        const ids = String(need("ids") || "").split(",").filter(x => /^MTR[A-Z0-9]{3,12}$/.test(x)).slice(0, 22);
+        if (!ids.length) return json({ error: "missing ids" }, 400, c);
+        const dir = need("dir") === "U" ? "U" : "D", day = ["01", "02", "03"].includes(need("day")) ? need("day") : "01";
+        const res = await cached(ctx, req, 86400, async () => new Response(JSON.stringify({ response: { header: { resultCode: "00" }, body: { items: await subTimetable(env, ids, dir, day) } } })));
+        return json(await res.text(), res.status, c);
+      }
       // --- 대전 1호선 시간표 ---
       if (p === "/api/djsubway") {
         const dir = need("dir") === "U" ? "U" : "D", day = ["01", "02", "03"].includes(need("day")) ? need("day") : "01";
