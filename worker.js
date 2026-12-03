@@ -235,8 +235,23 @@ th{background:#f8fafc;color:#475569;white-space:nowrap}.wrap{overflow-x:auto}a{c
 <div class="wrap">${tbl([["기기", r => vlink(r.vid)], ["종류", r => h(r.device)], ["지역", r => h([r.city, r.region].filter(Boolean).join(", "))], ["IP(일부)", r => h(r.ip)], ["처음", r => h(r.f)], ["마지막", r => h(r.l)], ["기록", r => r.n]], devs)}</div>
 <h2>${vid ? "기기 " + h(vid.slice(0, 8)) + " 기록 <a href='?'>(전체 보기)</a>" : "최근 기록 200건"}</h2>
 <div class="wrap">${tbl([["시간(KST)", r => h(r.ts)], ["기능", r => h(EV_KO[r.ev] || r.ev)], ["내용", r => h(r.detail)], ["기기", r => vlink(r.vid)], ["종류", r => h(r.device)], ["지역", r => h([r.city, r.region, r.country].filter(Boolean).join(", "))], ["IP(일부)", r => h(r.ip)]], recent)}</div>
-<p class="muted">기록은 90일 동안 보관돼요. IP는 앞 두 자리만 저장해요.</p></body></html>`;
+<p class="muted">기록은 90일 동안 보관돼요. IP는 앞 두 자리만 저장해요. · <a href="?logout">로그아웃</a></p></body></html>`;
   return new Response(body, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+}
+async function adminToken(env, pw) {
+  const p = pw === undefined ? env.ADMIN_PASSWORD : pw;
+  if (!p) return "";
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("bus-admin:" + p));
+  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+function loginPage(msg) {
+  return new Response(`<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>관리자 로그인 · 전국 버스</title>
+<style>body{font-family:-apple-system,"Malgun Gothic",sans-serif;background:#f4f5f7;display:flex;justify-content:center;padding-top:80px}form{background:#fff;padding:20px;border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,.1);width:280px}
+input{width:100%;box-sizing:border-box;padding:10px;margin:6px 0;border:1px solid #ccd;border-radius:8px;font-size:16px}button{width:100%;padding:10px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:15px}.e{color:#dc2626;font-size:13px}</style></head>
+<body><form method="post" action="/admin"><h3 style="margin:0 0 8px">접속 기록 관리자</h3>
+<input type="text" name="username" value="admin" autocomplete="username" readonly hidden>
+<input type="password" name="password" placeholder="비밀번호" autocomplete="current-password" required autofocus>
+<button type="submit">로그인</button><div class="e">${msg}</div></form></body></html>`, { status: msg ? 401 : 200, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
 }
 function adminAuthOk(env, req) {
   const a = req.headers.get("Authorization") || "";
@@ -288,7 +303,17 @@ export default {
     const u0 = new URL(req.url);
     // --- 관리자 페이지 (Basic 인증) ---
     if (u0.pathname === "/admin") {
-      if (!adminAuthOk(env, req)) return new Response("로그인이 필요합니다", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="bus-admin", charset="UTF-8"' } });
+      const tok = await adminToken(env);
+      if (req.method === "POST") { // 로그인 폼
+        const f = await req.formData().catch(() => null);
+        const pw = f ? String(f.get("password") || "") : "";
+        if (tok && pw && (await adminToken(env, pw)) === tok)
+          return new Response(null, { status: 303, headers: { Location: "/admin", "Set-Cookie": `adm=${tok}; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=604800` } });
+        return loginPage("비밀번호가 맞지 않아요");
+      }
+      const ck = (req.headers.get("Cookie") || "").match(/(?:^|;\s*)adm=([0-9a-f]+)/);
+      if (u0.searchParams.get("logout") !== null) return new Response(null, { status: 303, headers: { Location: "/admin", "Set-Cookie": "adm=; Path=/admin; Max-Age=0" } });
+      if (!(tok && ck && ck[1] === tok) && !adminAuthOk(env, req)) return loginPage("");
       try { return await adminPage(env, u0); } catch (e) { return new Response("오류: " + e, { status: 500 }); }
     }
     const c = cors(env, req);
