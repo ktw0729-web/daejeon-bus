@@ -115,6 +115,26 @@ const seoulStops = async (env, lat, lng) => (await seoulItems(env, "stationinfo/
   .filter(s => s.arsId && s.arsId !== "0")
   .map(s => ({ nodeid: s.arsId, nodenm: s.stationNm, nodeno: s.arsId, citycode: SEOUL_CITY, gpslati: +s.gpsY, gpslong: +s.gpsX }));
 
+
+// ===== 수도권 지하철 (서울 열린데이터광장) =====
+//   SEOUL_SUBWAY_KEY: 실시간 지하철 인증키, SEOUL_OPEN_KEY: 일반 인증키(역 좌표)
+const SUBWAY_LINES = ["1호선", "2호선", "3호선", "4호선", "5호선", "6호선", "7호선", "8호선", "9호선", "경의중앙선", "공항철도", "경춘선",
+  "수인분당선", "신분당선", "우이신설선", "서해선", "신림선", "GTX-A", "경강선"];
+async function subwayStations(env) {
+  const j = await (await fetch(`http://openapi.seoul.go.kr:8088/${env.SEOUL_OPEN_KEY}/json/subwayStationMaster/1/1000/`)).json();
+  const m = j.subwayStationMaster;
+  if (!m || !m.row) throw new Error("역 좌표 조회 실패 " + JSON.stringify(j).slice(0, 120));
+  return m.row.map(r => ({ name: r.BLDN_NM, route: r.ROUTE, lat: +r.LAT, lng: +r.LOT }));
+}
+async function subwayPositions(env, line) {
+  const j = await (await fetch(`http://swopenapi.seoul.go.kr/api/subway/${env.SEOUL_SUBWAY_KEY}/json/realtimePosition/0/300/${encodeURIComponent(line)}`)).json();
+  const code = (j.errorMessage && j.errorMessage.code) || j.code;
+  if (code === "INFO-200") return []; // 해당 데이터 없음(운행 종료 등)
+  if (code !== "INFO-000") throw new Error("지하철 " + code + " " + (j.message || (j.errorMessage && j.errorMessage.message) || ""));
+  return (j.realtimePositionList || []).map(t => ({ line: t.subwayNm, station: t.statnNm, trainNo: t.trainNo, updn: +t.updnLine,
+    dest: t.statnTnm, status: +t.trainSttus, express: +t.directAt, last: +t.lstcarAt, time: t.recptnDt }));
+}
+
 function cors(env, req) {
   const origin = req.headers.get("Origin") || "";
   const allowed = (env.ALLOWED_ORIGIN || "").split(",").map(s => s.trim()).filter(Boolean);
@@ -170,8 +190,22 @@ export default {
         return json({
           ok: true,
           dataGoKrKey: !!env.DATA_GO_KR_KEY,
+          seoulSubwayKey: !!env.SEOUL_SUBWAY_KEY,
+          seoulOpenKey: !!env.SEOUL_OPEN_KEY,
           allowedOrigin: env.ALLOWED_ORIGIN || null,
         }, 200, c);
+      }
+
+      // --- 수도권 지하철 ---
+      if (p === "/api/subway/stations") {
+        const res = await cached(ctx, req, 7 * 86400, async () => new Response(JSON.stringify({ response: { header: { resultCode: "00" }, body: { items: await subwayStations(env) } } })));
+        return json(await res.text(), res.status, c);
+      }
+      if (p === "/api/subway/pos") {
+        const line = need("line");
+        if (!SUBWAY_LINES.includes(line)) return json({ error: "지원하지 않는 노선" }, 400, c);
+        const res = await cached(ctx, req, 15, async () => new Response(JSON.stringify({ response: { header: { resultCode: "00" }, body: { items: await subwayPositions(env, line) } } })));
+        return json(await res.text(), res.status, c);
       }
 
       // --- 서울 (cityCode=11) ---

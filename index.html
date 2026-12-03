@@ -55,6 +55,8 @@
   <div class="card">
     <h2><span>전국 버스 <span class="muted">실시간 도착 · 버스 위치</span></span></h2>
     <div class="btns" style="flex-wrap:nowrap;margin-bottom:8px">
+      <select id="subwaySel" title="수도권 지하철 실시간 열차 위치" style="flex:1;padding:9px;border:1px solid #ccd;border-radius:8px;font-size:15px;background:#fff">
+        <option value="">지하철 실시간: 끄기</option></select>
       <select id="citySel" style="flex:1;padding:9px;border:1px solid #ccd;border-radius:8px;font-size:15px;background:#fff"><option value="25">대전광역시/계룡시</option></select>
     </div>
     <div class="btns">
@@ -62,6 +64,7 @@
       <button class="sub" id="busRefresh" hidden>버스 위치 새로고침</button>
       <button class="sub" id="busStop" hidden>자동갱신 끄기</button>
     </div>
+    <div id="subInfo" class="muted" style="font-size:12px;margin-bottom:4px"></div>
     <div id="busInfo" class="muted" style="margin-top:8px"></div>
   </div>
   <div class="card"><h2><span>정류장 노선 · 도착 <span id="stopName" class="muted"></span></span><button class="sub sm" id="refresh" hidden>도착정보 새로고침</button></h2><div id="arrivals" class="muted">지도나 목록에서 정류장을 선택하세요.</div></div>
@@ -118,9 +121,10 @@ const MapView = (() => {
   const STOP_ICON = L.divIcon({ className: "stop-ico", iconSize: [18, 18], iconAnchor: [9, 9],
     html: '<div style="width:18px;height:18px;border-radius:50%;background:#16a34a;border:2px solid #fff;box-shadow:0 0 0 1px #16a34a;color:#fff;font:700 10px/14px sans-serif;text-align:center">B</div>' });
   const layers = { me: L.layerGroup().addTo(map), stops: L.layerGroup().addTo(map),
-                   buses: L.layerGroup().addTo(map), path: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), routeLine: L.layerGroup().addTo(map), arrows: L.layerGroup().addTo(map) };
+                   buses: L.layerGroup().addTo(map), path: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), routeLine: L.layerGroup().addTo(map), arrows: L.layerGroup().addTo(map), trains: L.layerGroup().addTo(map) };
   let curLines = [];
   map.on("zoomend moveend", () => curLines.length && MapView.drawArrows());
+  const TRAIN_SVG = c => '<svg width="24" height="24" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="16" rx="4" fill="' + c + '" stroke="#fff" stroke-width="1.2"/><rect x="6.5" y="5" width="11" height="5" rx="1" fill="#e0f2fe"/><circle cx="8.5" cy="14" r="1.3" fill="#fde68a"/><circle cx="15.5" cy="14" r="1.3" fill="#fde68a"/><path d="M7 18 L5 22 M17 18 L19 22" stroke="#111" stroke-width="1.6"/></svg>';
   const BUS_SVG = c => '<svg width="26" height="26" viewBox="0 0 24 24"><rect x="3" y="2" width="18" height="17" rx="3" fill="' + c + '" stroke="#fff" stroke-width="1.2"/><rect x="5" y="5" width="14" height="6" rx="1" fill="#e0f2fe"/><rect x="5" y="13" width="3" height="2" rx=".5" fill="#fde68a"/><rect x="16" y="13" width="3" height="2" rx=".5" fill="#fde68a"/><rect x="5" y="19" width="3" height="3" rx="1" fill="#111"/><rect x="16" y="19" width="3" height="3" rx="1" fill="#111"/></svg>';
   const color = { BUS: "#2563eb", SUBWAY: "#16a34a", WALKING: "#9ca3af" };
   return {
@@ -137,6 +141,15 @@ const MapView = (() => {
       if (shown.size > 600) { layers.stops.clearLayers(); shown.clear(); this.setStops(list, onClick); }
     },
     zoom() { return map.getZoom(); },
+    // 지하철 열차 표시
+    setTrains(list, color, fit) {
+      layers.trains.clearLayers();
+      const ST = ["진입", "도착", "출발", "전역 출발"];
+      list.forEach(t => L.marker([t.lat, t.lng], { zIndexOffset: 900, icon: L.divIcon({ className: "bus-ico", iconSize: [0, 0],
+          html: `<div class="b"><span class="plate" style="background:${color}">${t.express ? "급 " : ""}${t.trainNo} → ${t.destShort}</span>${TRAIN_SVG(color)}</div>` }) })
+        .addTo(layers.trains).bindTooltip(`${t.line} ${t.trainNo}열차 · ${t.station} ${ST[t.status] || ""} · ${t.dest}행 · ${t.updn ? "하행/외선" : "상행/내선"}${t.last ? " · 막차" : ""}`));
+      if (fit && list.length) map.fitBounds(L.latLngBounds(list.map(t => [t.lat, t.lng])).pad(0.1));
+    },
     onMoveEnd(fn) { map.on("moveend", fn); },
     setBuses(list, fit = true) {
       layers.buses.clearLayers();
@@ -301,6 +314,49 @@ async function nearStops(lat, lng) {
   return toArr(await api("/api/stops", { gpsLati: lat, gpsLong: lng }))
     .map(s => ({ id: s.nodeid, name: s.nodenm, no: s.nodeno, city: s.citycode || curCity.code, lat: +s.gpslati, lng: +s.gpslong }));
 }
+
+// ===== 수도권 지하철 실시간 열차 위치 (서울 열린데이터광장) =====
+const SUBWAY_COLOR = { "1호선": "#0052A4", "2호선": "#00A84D", "3호선": "#EF7C1C", "4호선": "#00A5DE", "5호선": "#996CAC", "6호선": "#CD7C2F",
+  "7호선": "#747F00", "8호선": "#E6186C", "9호선": "#BDB092", "경의중앙선": "#77C4A3", "공항철도": "#0090D2", "경춘선": "#0C8E72",
+  "수인분당선": "#FABE00", "신분당선": "#D4003B", "우이신설선": "#B0CE18", "서해선": "#8FC31F", "신림선": "#6789CA", "GTX-A": "#9A6292", "경강선": "#003DA5" };
+// 실시간 노선명 → 역 좌표 데이터의 노선명
+const SUBWAY_ROUTES = { "1호선": ["1호선", "경부선", "경원선", "경인선", "장항선"], "3호선": ["3호선", "일산선"], "4호선": ["4호선", "진접선", "과천선", "안산선"],
+  "7호선": ["7호선", "7호선(인천)"], "8호선": ["8호선", "별내선"], "9호선": ["9호선", "9호선(연장)"], "경의중앙선": ["경의중앙선", "중앙선"],
+  "공항철도": ["공항철도1호선"], "수인분당선": ["분당선", "수인선"], "신분당선": ["신분당선", "신분당선(연장)", "신분당선(연장2)"], "GTX-A": ["수도권 광역급행철도"] };
+let stationIdx = null, subTimer = null, curLine = "";
+const sNorm = n => String(n || "").replace(/\(.*?\)/g, "").replace(/역$/, "").replace(/(종착|지선)$/, "").replace(/[\s.·]/g, "");
+function stationPos(line, name) {
+  const n = sNorm(name), routes = SUBWAY_ROUTES[line] || [line];
+  return stationIdx.find(s => routes.includes(s.route) && sNorm(s.name) === n) || stationIdx.find(s => sNorm(s.name) === n);
+}
+async function loadTrains(fit) {
+  const line = curLine; if (!line) return;
+  try {
+    if (!stationIdx) stationIdx = (await api("/api/subway/stations")).response.body.items;
+    const raw = (await api("/api/subway/pos", { line })).response.body.items;
+    if (line !== curLine) return;
+    const list = [];
+    raw.forEach(t => { const s = stationPos(line, t.station); if (!s) return;
+      // 같은 역의 상·하행 열차가 겹치지 않게 살짝 띄움
+      const off = t.updn ? -0.00025 : 0.00025;
+      list.push({ ...t, lat: s.lat + off, lng: s.lng + off, destShort: sNorm(t.dest) }); });
+    MapView.setTrains(list, SUBWAY_COLOR[line] || "#334155", fit);
+    const tm = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    $("subInfo").innerHTML = `<span class="badge" style="background:${SUBWAY_COLOR[line]}">${esc(line)}</span> 운행 ${raw.length}대` +
+      (list.length < raw.length ? ` (지도 표시 ${list.length}대)` : "") + ` · ${tm} 기준 · 20초마다 갱신` + (raw.length ? "" : " · 지금 운행 정보 없음");
+  } catch (e) { $("subInfo").textContent = "지하철 오류: " + e.message; }
+}
+function setLine(line, fit = true) {
+  curLine = line; localStorage.setItem("subwayLine", line);
+  clearInterval(subTimer);
+  if (!line) { MapView.setTrains([], "", false); $("subInfo").textContent = ""; return; }
+  $("subInfo").textContent = line + " 열차 위치 불러오는 중...";
+  loadTrains(fit);
+  subTimer = setInterval(() => loadTrains(false), 20000);
+}
+$("subwaySel").innerHTML = '<option value="">지하철 실시간: 끄기</option>' + Object.keys(SUBWAY_COLOR).map(l => `<option value="${l}">${l} 실시간</option>`).join("");
+$("subwaySel").onchange = () => setLine($("subwaySel").value);
+if (!MOCK && localStorage.getItem("subwayLine")) { $("subwaySel").value = localStorage.getItem("subwayLine"); setLine($("subwaySel").value, false); }
 
 // ===== 정류장 (내 위치 / 지도 지점 / 검색) =====
 function renderStops(stops, origin, title) {
