@@ -13,6 +13,12 @@ const TAGO_ROUTES = {
     params: ["gpsLati", "gpsLong"],
     ttl: 3600,
   },
+  "/api/cities": {
+    url: `${TAGO}/BusSttnInfoInqireService/getCtyCodeList`,
+    params: [],
+    rows: "300",
+    ttl: 86400,
+  },
   "/api/stopsByName": {
     url: `${TAGO}/BusSttnInfoInqireService/getSttnNoList`,
     params: ["nodeNm"],
