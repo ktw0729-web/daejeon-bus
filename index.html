@@ -592,10 +592,23 @@ async function renderRouteInfo(buses, refresh) {
   const stops = routeCache[cb.routeId] || [];
   let len = 0; for (let k = 1; k < stops.length; k++) len += dist(stops[k - 1], stops[k]);
   const my = curStop && stops.find(s => s.id === curStop.id);
-  let near = "-";
+  // 내 정류장에 오는 다음 버스들 (최대 3대)
+  // 첫 버스는 도착정보 API의 실제 예측 시간, 그 뒤 버스는 "남은 정거장 × 정거장당 시간"으로 추정
+  let nextHtml = "";
   if (my) {
-    const before = buses.filter(b => b.ord && b.ord <= my.ord).map(b => my.ord - b.ord);
-    near = before.length ? (Math.min(...before) === 0 ? "정류장에 도착" : Math.min(...before) + "정거장 전") : "오는 버스 없음";
+    let arr = null;
+    try { arr = toArr(await api("/api/arrivals", { nodeId: curStop.id, cityCode: curStop.city })).find(a => String(a.routeid) === String(cb.routeId)); } catch (e) {}
+    const per = arr && +arr.arrprevstationcnt > 0 ? Math.min(240, Math.max(40, +arr.arrtime / +arr.arrprevstationcnt)) : 100;
+    const coming = buses.filter(b => b.ord && b.ord <= my.ord).map(b => ({ ...b, gap: my.ord - b.ord })).sort((a, b) => a.gap - b.gap).slice(0, 3);
+    const rows = coming.map((b, k) => {
+      const sec = b.gap === 0 ? 0 : (k === 0 && arr ? +arr.arrtime : b.gap * per);
+      const when = b.gap === 0 ? "정류장에 도착" : sec < 60 ? "곧 도착" : (k === 0 && arr ? "" : "약 ") + Math.round(sec / 60) + "분 후";
+      return `<div>${["①", "②", "③"][k]} <b class="live">${when}</b> <span class="muted">${b.gap ? b.gap + "정거장 전 · " : ""}${esc(plate4(b.plate))}</span></div>`;
+    });
+    if (!rows.length && arr) rows.push(`<div>① <b class="live">${+arr.arrtime < 60 ? "곧 도착" : Math.round(+arr.arrtime / 60) + "분 후"}</b> <span class="muted">${esc(arr.arrprevstationcnt)}정거장 전</span></div>`);
+    const iv = +(info.intervaltime || 0);
+    if (rows.length < 3 && iv) rows.push(`<div class="muted">그다음은 배차간격 기준 약 ${iv}분마다</div>`);
+    nextHtml = rows.length ? rows.join("") : '<span class="muted">지금 이 정류장으로 오는 버스가 없어요</span>';
   }
   const t = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const auto = busTimer || !refresh ? "10초마다 자동 갱신" : "자동갱신 꺼짐";
@@ -608,7 +621,7 @@ async function renderRouteInfo(buses, refresh) {
       <dt>운행 중</dt><dd>${buses.length}대</dd>
       <dt>방향</dt><dd><span style="color:${DIR_COLOR[0]}">■</span> ${esc(info.endnodenm || "종점")} 방면 ${buses.filter(b => !b.dir).length}대<br><span style="color:${DIR_COLOR[1]}">■</span> ${esc(info.startnodenm || "기점")} 방면 ${buses.filter(b => b.dir === 1).length}대</dd>
       <dt>정류장 수</dt><dd>${stops.length ? stops.length + "곳 · 약 " + (len / 1000).toFixed(1) + "km" : "-"}</dd>
-      ${my ? `<dt>내 정류장</dt><dd>${esc(my.name)} (${my.ord}번째 · <span style="color:${DIR_COLOR[my.dir || 0]}">${esc((my.dir ? info.startnodenm : info.endnodenm) || "")} 방면</span>)</dd><dt>가장 가까운 버스</dt><dd class="live">${near}</dd>` : ""}
+      ${my ? `<dt>내 정류장</dt><dd>${esc(my.name)} (${my.ord}번째 · <span style="color:${DIR_COLOR[my.dir || 0]}">${esc((my.dir ? info.startnodenm : info.endnodenm) || "")} 방면</span>)</dd><dt>다음 도착</dt><dd>${nextHtml}</dd>` : ""}
     </dl>
     <div class="muted" style="margin-top:6px">${t} 기준 · ${auto}</div>`;
 }
