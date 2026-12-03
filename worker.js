@@ -228,7 +228,7 @@ async function adminPage(env, url) {
   const wk = await one("SELECT COUNT(DISTINCT vid) u FROM logs WHERE ts >= ?", d7);
   const daily = await all("SELECT substr(ts,1,10) d, COUNT(*) n, COUNT(DISTINCT vid) u FROM logs WHERE ts >= ? GROUP BY d ORDER BY d DESC", d14);
   const evs = await all("SELECT ev, COUNT(*) n FROM logs WHERE ts >= ? GROUP BY ev ORDER BY n DESC", d7);
-  const devs = await all("SELECT vid, MIN(ts) f, MAX(ts) l, COUNT(*) n, MAX(device) device, MAX(city) city, MAX(region) region, MAX(ip) ip, (SELECT loc FROM logs l2 WHERE l2.vid = logs.vid AND loc != '' ORDER BY id DESC LIMIT 1) loc FROM logs GROUP BY vid ORDER BY l DESC LIMIT 100");
+  const devs = await all("SELECT vid, MIN(ts) f, MAX(ts) l, COUNT(*) n, (SELECT device FROM logs l3 WHERE l3.vid = logs.vid ORDER BY id DESC LIMIT 1) device, (SELECT city FROM logs l3 WHERE l3.vid = logs.vid ORDER BY id DESC LIMIT 1) city, (SELECT region FROM logs l3 WHERE l3.vid = logs.vid ORDER BY id DESC LIMIT 1) region, (SELECT ip FROM logs l3 WHERE l3.vid = logs.vid ORDER BY id DESC LIMIT 1) ip, (SELECT loc FROM logs l2 WHERE l2.vid = logs.vid AND loc != '' ORDER BY id DESC LIMIT 1) loc FROM logs GROUP BY vid ORDER BY l DESC LIMIT 100");
   const recent = vid ? await all("SELECT * FROM logs WHERE vid = ? ORDER BY id DESC LIMIT 300", vid) : await all("SELECT * FROM logs ORDER BY id DESC LIMIT 200");
   const tbl = (cols, rows) => `<table><tr>${cols.map(c => `<th>${c[0]}</th>`).join("")}</tr>${rows.map(r => `<tr>${cols.map(c => `<td>${c[1](r)}</td>`).join("")}</tr>`).join("")}</table>`;
   const vlink = v => `<a href="?vid=${encodeURIComponent(v)}">${h(String(v).slice(0, 8))}</a>`;
