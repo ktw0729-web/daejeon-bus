@@ -513,9 +513,19 @@ async function osrmPath(pts) {
   }
   return legs.flatMap(l => l.pts);
 }
-async function roadShape(routeId, stops) {
+async function roadShape(routeId, stops, city) {
   const key = "shape2:" + routeId;
   try { const c = JSON.parse(localStorage.getItem(key) || "null"); if (c && Date.now() - c.t < 7 * 864e5) return c.lines; } catch {}
+  if (+city === 11) { // 서울: 서울시 API가 실제 노선 좌표를 줌 → 반환점에서 두 방향으로 나눔
+    const path = toArr(await api("/api/routepath", { routeId, cityCode: 11 })).map(p => [+(+p.gpslati).toFixed(5), +(+p.gpslong).toFixed(5)]);
+    if (path.length < 2) throw new Error("서울 노선 경로 없음");
+    const turn = stops.find(s => s.dir === 1);
+    let k = path.length - 1;
+    if (turn) { let best = 1e12; path.forEach((p, i) => { const d = meter(p, [turn.lat, turn.lng]); if (d < best) { best = d; k = i; } }); }
+    const lines = [path.slice(0, k + 1), path.slice(k)];
+    try { localStorage.setItem(key, JSON.stringify({ t: Date.now(), lines })); } catch {}
+    return lines;
+  }
   const d0 = stops.filter(s => !s.dir), d1 = stops.filter(s => s.dir === 1);
   const lines = [
     await osrmPath(d1.length ? [...d0, d1[0]] : d0), // 기점→종점 (반환점까지 연결)
@@ -537,7 +547,7 @@ async function loadRoute(routeId, city) {
       .map(s => ({ id: s.nodeid, ord: +s.nodeord, dir: +s.updowncd || 0, name: s.nodenm, lat: +s.gpslati, lng: +s.gpslong }))
       .filter(s => s.lat && s.lng).sort((a, b) => a.ord - b.ord);
     MapView.setRoute(stops, s => showArrivals({ id: s.id, name: s.name, city, lat: s.lat, lng: s.lng }));
-    if (!MOCK && stops.length > 1) roadShape(routeId, stops)
+    if (!MOCK && stops.length > 1) roadShape(routeId, stops, city)
       .then(lines => curBus && curBus.routeId === routeId && MapView.setRouteLines(lines))
       .catch(e => { console.warn("도로 경로 실패", e); });
     return stops;

@@ -67,6 +67,54 @@ const TAGO_ROUTES = {
   },
 };
 
+
+// ===== 서울 (서울시 버스 API, 공공데이터포털 같은 인증키) → 전국(TAGO) 형식으로 변환 =====
+const SEOUL = "http://ws.bus.go.kr/api/rest";
+const SEOUL_CITY = 11;
+const SEOUL_TYPE = { "1": "공항버스", "2": "마을버스", "3": "간선버스", "4": "지선버스", "5": "순환버스", "6": "광역버스", "7": "인천버스", "8": "경기버스", "9": "폐지노선", "0": "공용버스" };
+const inSeoul = (lat, lng) => lat > 37.41 && lat < 37.72 && lng > 126.76 && lng < 127.19;
+async function seoulItems(env, path, params) {
+  const q = new URLSearchParams({ serviceKey: env.DATA_GO_KR_KEY, resultType: "json", ...params });
+  const r = await fetch(`${SEOUL}/${path}?${q}`);
+  const j = await r.json();
+  const cd = j && j.msgHeader && j.msgHeader.headerCd;
+  if (cd === "4") return []; // 결과 없음
+  if (cd !== "0") throw new Error(`SEOUL ${cd} ${(j && j.msgHeader && j.msgHeader.headerMsg) || r.status}`);
+  return (j.msgBody && j.msgBody.itemList) || [];
+}
+const tagoWrap = items => JSON.stringify({ response: { header: { resultCode: "00", resultMsg: "NORMAL SERVICE." },
+  body: { items: items.length ? { item: items } : "", totalCount: items.length } } });
+const seoulHHMM = s => (/^\d{12}/.test(String(s || "").trim()) ? String(s).trim().slice(8, 12) : "");
+const SEOUL_HANDLERS = {
+  "/api/arrivals": { ttl: 5, run: async (env, g) => (await seoulItems(env, "stationinfo/getStationByUid", { arsId: g("nodeId") }))
+    .filter(a => +a.traTime1 > 0 || /곧 도착/.test(a.arrmsg1 || ""))
+    .map(a => ({ nodeid: a.arsId, nodenm: a.stNm, routeid: a.busRouteId, routeno: a.rtNm, routetp: SEOUL_TYPE[a.routeType] || "",
+      arrtime: /곧 도착/.test(a.arrmsg1 || "") ? 30 : +a.traTime1,
+      arrprevstationcnt: +(((a.arrmsg1 || "").match(/\[(\d+)번째/) || [])[1] || 0), arrmsg: a.arrmsg1 })) },
+  "/api/stoproutes": { ttl: 86400, run: async (env, g) => (await seoulItems(env, "stationinfo/getRouteByStation", { arsId: g("nodeid") }))
+    .map(r => ({ routeid: r.busRouteId, routeno: r.busRouteNm, routetp: SEOUL_TYPE[r.busRouteType] || "", startnodenm: r.stBegin, endnodenm: r.stEnd })) },
+  "/api/stopsByName": { ttl: 86400, run: async (env, g) => (await seoulItems(env, "stationinfo/getStationByName", { stSrch: g("nodeNm") }))
+    .filter(s => s.arsId && s.arsId !== "0")
+    .map(s => ({ nodeid: s.arsId, nodenm: s.stNm, nodeno: s.arsId, citycode: SEOUL_CITY, gpslati: +s.tmY, gpslong: +s.tmX })) },
+  "/api/stopsByNo": { ttl: 86400, run: async (env, g) => (await seoulItems(env, "stationinfo/getStationByUid", { arsId: g("nodeNo") }))
+    .slice(0, 1).map(s => ({ nodeid: s.arsId, nodenm: s.stNm, nodeno: s.arsId, citycode: SEOUL_CITY, gpslati: +s.gpsY, gpslong: +s.gpsX })) },
+  "/api/routestops": { ttl: 86400, run: async (env, g) => {
+    const it = await seoulItems(env, "busRouteInfo/getStaionByRoute", { busRouteId: g("routeId") });
+    const d0 = it.length ? it[0].direction : "";
+    return it.map(s => ({ nodeid: s.arsId, nodenm: s.stationNm, nodeno: s.arsId, nodeord: +s.seq, updowncd: s.direction === d0 ? 0 : 1,
+      gpslati: +s.gpsY, gpslong: +s.gpsX })); } },
+  "/api/routeinfo": { ttl: 86400, run: async (env, g) => (await seoulItems(env, "busRouteInfo/getRouteInfo", { busRouteId: g("routeId") }))
+    .map(r => ({ routeid: r.busRouteId, routeno: r.busRouteNm, routetp: SEOUL_TYPE[r.routeType] || "", startnodenm: r.stStationNm, endnodenm: r.edStationNm,
+      startvehicletime: seoulHHMM(r.firstBusTm), endvehicletime: seoulHHMM(r.lastBusTm), intervaltime: +r.term || "" })) },
+  "/api/buslocs": { ttl: 5, run: async (env, g) => (await seoulItems(env, "buspos/getBusPosByRtid", { busRouteId: g("routeId") }))
+    .map(b => ({ vehicleno: b.plainNo, gpslati: +b.gpsY, gpslong: +b.gpsX, nodeord: +b.sectOrd, routenm: "" })) },
+  "/api/routepath": { ttl: 86400, run: async (env, g) => (await seoulItems(env, "busRouteInfo/getRoutePath", { busRouteId: g("routeId") }))
+    .map(p => ({ gpslati: +p.gpsY, gpslong: +p.gpsX })) },
+};
+const seoulStops = async (env, lat, lng) => (await seoulItems(env, "stationinfo/getStationByPos", { tmX: String(lng), tmY: String(lat), radius: "500" }))
+  .filter(s => s.arsId && s.arsId !== "0")
+  .map(s => ({ nodeid: s.arsId, nodenm: s.stationNm, nodeno: s.arsId, citycode: SEOUL_CITY, gpslati: +s.gpsY, gpslong: +s.gpsX }));
+
 function cors(env, req) {
   const origin = req.headers.get("Origin") || "";
   const allowed = (env.ALLOWED_ORIGIN || "").split(",").map(s => s.trim()).filter(Boolean);
@@ -124,6 +172,34 @@ export default {
           dataGoKrKey: !!env.DATA_GO_KR_KEY,
           allowedOrigin: env.ALLOWED_ORIGIN || null,
         }, 200, c);
+      }
+
+      // --- 서울 (cityCode=11) ---
+      if (need("cityCode") === String(SEOUL_CITY) && SEOUL_HANDLERS[p]) {
+        const h = SEOUL_HANDLERS[p];
+        const res = await cached(ctx, req, h.ttl, async () => new Response(tagoWrap(await h.run(env, need))));
+        return json(await res.text(), res.status, c);
+      }
+      // --- 주변 정류장: 서울 지역이면 서울 정류장도 합침 ---
+      if (p === "/api/stops" && inSeoul(+need("gpsLati"), +need("gpsLong"))) {
+        const res = await cached(ctx, req, 3600, async () => {
+          const q = new URLSearchParams({ serviceKey: env.DATA_GO_KR_KEY, _type: "json", numOfRows: "50", pageNo: "1", gpsLati: need("gpsLati"), gpsLong: need("gpsLong") });
+          let tago = [];
+          try { const t = await (await fetch(`${TAGO_ROUTES["/api/stops"].url}?${q}`)).json(); const it = t.response.body.items.item; tago = it ? [].concat(it) : []; } catch (e) {}
+          const seoul = await seoulStops(env, need("gpsLati"), need("gpsLong"));
+          return new Response(tagoWrap([...seoul, ...tago]));
+        });
+        return json(await res.text(), res.status, c);
+      }
+      if (p === "/api/cities") {
+        const res = await cached(ctx, req, 86400, () => fetch(`${TAGO_ROUTES["/api/cities"].url}?${new URLSearchParams({ serviceKey: env.DATA_GO_KR_KEY, _type: "json", numOfRows: "300", pageNo: "1" })}`));
+        const j = JSON.parse(await res.text());
+        if (j.response && j.response.body && j.response.body.items) {
+          const it = [].concat(j.response.body.items.item || []);
+          if (!it.some(x => +x.citycode === SEOUL_CITY)) it.unshift({ citycode: SEOUL_CITY, cityname: "서울특별시" });
+          j.response.body.items.item = it;
+        }
+        return json(JSON.stringify(j), res.status, c);
       }
 
       // --- TAGO (버스 정류장/도착/위치) ---
