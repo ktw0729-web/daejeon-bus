@@ -183,6 +183,7 @@ async function logDb(env) {
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, vid TEXT, ip TEXT, country TEXT, region TEXT, city TEXT, device TEXT, ua TEXT, ev TEXT, detail TEXT)").run();
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS logs_ts ON logs(ts)").run();
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS logs_vid ON logs(vid)").run();
+    try { await env.DB.prepare("ALTER TABLE logs ADD COLUMN loc TEXT").run(); } catch (e) {} // 앱이 아는 위치(사용 도시·가까운 정류장)
     logReady = true;
   }
   return env.DB;
@@ -194,12 +195,12 @@ function deviceOf(ua) {
   const br = /SamsungBrowser/i.test(ua) ? "삼성인터넷" : /NAVER/i.test(ua) ? "네이버앱" : /KAKAOTALK/i.test(ua) ? "카카오톡" : /Edg\//i.test(ua) ? "엣지" : /Whale/i.test(ua) ? "웨일" : /Chrome|CriOS/i.test(ua) ? "크롬" : /Firefox|FxiOS/i.test(ua) ? "파이어폭스" : /Safari/i.test(ua) ? "사파리" : "기타";
   return os + " · " + br + (/Mobi|Android|iPhone/i.test(ua) ? " · 모바일" : "");
 }
-async function writeLog(env, req, ev, detail, vid) {
+async function writeLog(env, req, ev, detail, vid, loc) {
   const db = await logDb(env); if (!db) return;
   const cf = req.cf || {}, ua = req.headers.get("User-Agent") || "";
-  await db.prepare("INSERT INTO logs (ts,vid,ip,country,region,city,device,ua,ev,detail) VALUES (?,?,?,?,?,?,?,?,?,?)")
+  await db.prepare("INSERT INTO logs (ts,vid,ip,country,region,city,device,ua,ev,detail,loc) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
     .bind(kstStr(), String(vid || "").slice(0, 40), maskIp(req.headers.get("CF-Connecting-IP")), cf.country || "", cf.region || "", cf.city || "",
-      deviceOf(ua), ua.slice(0, 200), String(ev || "").slice(0, 30), String(detail || "").slice(0, 200)).run();
+      deviceOf(ua), ua.slice(0, 200), String(ev || "").slice(0, 30), String(detail || "").slice(0, 200), String(loc || "").slice(0, 80)).run();
   if (Math.random() < 0.02) await db.prepare("DELETE FROM logs WHERE ts < ?").bind(kstStr(Date.now() - 90 * 864e5)).run(); // 90일 보관
 }
 const EV_KO = { open: "접속", stop: "정류장 선택", bus: "버스 위치", search: "정류장 검색", subway: "지하철", city: "도시 변경", me: "내 위치" };
@@ -216,7 +217,7 @@ async function adminPage(env, url) {
   const wk = await one("SELECT COUNT(DISTINCT vid) u FROM logs WHERE ts >= ?", d7);
   const daily = await all("SELECT substr(ts,1,10) d, COUNT(*) n, COUNT(DISTINCT vid) u FROM logs WHERE ts >= ? GROUP BY d ORDER BY d DESC", d14);
   const evs = await all("SELECT ev, COUNT(*) n FROM logs WHERE ts >= ? GROUP BY ev ORDER BY n DESC", d7);
-  const devs = await all("SELECT vid, MIN(ts) f, MAX(ts) l, COUNT(*) n, MAX(device) device, MAX(city) city, MAX(region) region, MAX(ip) ip FROM logs GROUP BY vid ORDER BY l DESC LIMIT 100");
+  const devs = await all("SELECT vid, MIN(ts) f, MAX(ts) l, COUNT(*) n, MAX(device) device, MAX(city) city, MAX(region) region, MAX(ip) ip, (SELECT loc FROM logs l2 WHERE l2.vid = logs.vid AND loc != '' ORDER BY id DESC LIMIT 1) loc FROM logs GROUP BY vid ORDER BY l DESC LIMIT 100");
   const recent = vid ? await all("SELECT * FROM logs WHERE vid = ? ORDER BY id DESC LIMIT 300", vid) : await all("SELECT * FROM logs ORDER BY id DESC LIMIT 200");
   const tbl = (cols, rows) => `<table><tr>${cols.map(c => `<th>${c[0]}</th>`).join("")}</tr>${rows.map(r => `<tr>${cols.map(c => `<td>${c[1](r)}</td>`).join("")}</tr>`).join("")}</table>`;
   const vlink = v => `<a href="?vid=${encodeURIComponent(v)}">${h(String(v).slice(0, 8))}</a>`;
@@ -232,10 +233,10 @@ th{background:#f8fafc;color:#475569;white-space:nowrap}.wrap{overflow-x:auto}a{c
 <h2>날짜별 (최근 14일)</h2><div class="wrap">${tbl([["날짜", r => h(r.d)], ["기기 수", r => r.u], ["기록 수", r => r.n]], daily)}</div>
 <h2>기능별 사용 (최근 7일)</h2><div class="wrap">${tbl([["기능", r => h(EV_KO[r.ev] || r.ev)], ["횟수", r => r.n]], evs)}</div>
 <h2>기기별 (최근 접속 순, 100대)</h2><div class="muted">기기 ID는 브라우저마다 무작위로 만든 값이에요. 누르면 그 기기의 기록만 봐요.</div>
-<div class="wrap">${tbl([["기기", r => vlink(r.vid)], ["종류", r => h(r.device)], ["지역", r => h([r.city, r.region].filter(Boolean).join(", "))], ["IP(일부)", r => h(r.ip)], ["처음", r => h(r.f)], ["마지막", r => h(r.l)], ["기록", r => r.n]], devs)}</div>
+<div class="wrap">${tbl([["기기", r => vlink(r.vid)], ["종류", r => h(r.device)], ["위치(앱)", r => h(r.loc || "-")], ["IP 추정 지역", r => `<span class="muted">${h([r.city, r.region].filter(Boolean).join(", "))}</span>`], ["IP(일부)", r => h(r.ip)], ["처음", r => h(r.f)], ["마지막", r => h(r.l)], ["기록", r => r.n]], devs)}</div>
 <h2>${vid ? "기기 " + h(vid.slice(0, 8)) + " 기록 <a href='?'>(전체 보기)</a>" : "최근 기록 200건"}</h2>
-<div class="wrap">${tbl([["시간(KST)", r => h(r.ts)], ["기능", r => h(EV_KO[r.ev] || r.ev)], ["내용", r => h(r.detail)], ["기기", r => vlink(r.vid)], ["종류", r => h(r.device)], ["지역", r => h([r.city, r.region, r.country].filter(Boolean).join(", "))], ["IP(일부)", r => h(r.ip)]], recent)}</div>
-<p class="muted">기록은 90일 동안 보관돼요. IP는 앞 두 자리만 저장해요. · <a href="?logout">로그아웃</a></p></body></html>`;
+<div class="wrap">${tbl([["시간(KST)", r => h(r.ts)], ["기능", r => h(EV_KO[r.ev] || r.ev)], ["내용", r => h(r.detail)], ["기기", r => vlink(r.vid)], ["종류", r => h(r.device)], ["위치(앱)", r => h(r.loc || "-")], ["IP 추정 지역", r => `<span class="muted">${h([r.city, r.region].filter(Boolean).join(", "))}</span>`], ["IP(일부)", r => h(r.ip)]], recent)}</div>
+<p class="muted">위치(앱)는 웹에서 쓰던 도시와 '내 위치'를 눌렀을 때 가장 가까운 정류장이에요. IP 추정 지역은 통신사 사정으로 실제와 다를 수 있어요(특히 휴대폰 데이터).<br>기록은 90일 동안 보관돼요. IP는 앞 두 자리만 저장해요. · <a href="?logout">로그아웃</a></p></body></html>`;
   return new Response(body, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
 }
 async function adminToken(env, pw) {
@@ -344,7 +345,7 @@ export default {
 
       // --- 접속 기록 ---
       if (p === "/api/log") {
-        ctx.waitUntil(writeLog(env, req, need("ev"), need("d"), need("vid")).catch(e => console.log("log error", String(e))));
+        ctx.waitUntil(writeLog(env, req, need("ev"), need("d"), need("vid"), need("loc")).catch(e => console.log("log error", String(e))));
         return json({ ok: true }, 200, c);
       }
       // --- 지하철 시간표 (여러 역 묶음, 최대 22역) ---

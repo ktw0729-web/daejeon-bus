@@ -94,9 +94,12 @@ const MOCK = !WORKER;
 if (MOCK) document.getElementById("mockbar").hidden = false;
 // ===== 이용 기록 (접속 시간, 대략적 위치, 기기 종류, IP 일부를 중계 서버가 저장) =====
 const VID = localStorage.getItem("vid") || (() => { const v = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now()).replace(/-/g, "").slice(0, 16); localStorage.setItem("vid", v); return v; })();
+let lastNear = ""; // '내 위치'로 찾은 가장 가까운 정류장
 function track(ev, d = "") {
   if (MOCK) return;
-  try { fetch(WORKER + "/api/log?" + new URLSearchParams({ ev, d: String(d).slice(0, 150), vid: VID }), { keepalive: true }).catch(() => {}); } catch (e) {}
+  let loc = "";
+  try { loc = (typeof curCity !== "undefined" && curCity ? curCity.name : "") + (lastNear ? " · " + lastNear + " 근처" : ""); } catch (e) {}
+  try { fetch(WORKER + "/api/log?" + new URLSearchParams({ ev, d: String(d).slice(0, 150), vid: VID, loc }), { keepalive: true }).catch(() => {}); } catch (e) {}
 }
 
 // ===== 도시 (TAGO 도시코드) =====
@@ -446,12 +449,13 @@ async function stopsAt(p, title) {
   } catch (e) { $("stops").textContent = "오류: " + e.message; }
 }
 async function loadStops() {
-  track("me");
   $("stops").textContent = "위치 확인 중...";
   try {
     me = await locate();
     MapView.setMe(me.lat, me.lng);
     await stopsAt(me, "내 주변 정류장");
+    try { const near = (await nearStops(me.lat, me.lng)).sort((a, b) => dist(a, me) - dist(b, me))[0]; lastNear = near ? near.name : ""; } catch (e) {}
+    track("me", lastNear ? lastNear + " 근처" : "");
   } catch (e) { $("stops").textContent = "오류: " + e.message; }
 }
 async function searchStops() {
