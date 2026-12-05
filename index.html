@@ -77,8 +77,7 @@
   <div class="card">
     <h2><span>전국 버스 <span class="muted">실시간 도착 · 버스 위치</span></span><button class="sm" id="installBtn" hidden>앱 설치</button></h2>
     <div class="btns" style="flex-wrap:nowrap;margin-bottom:8px">
-      <select id="subwaySel" title="수도권 지하철 실시간 열차 위치" style="flex:1;padding:9px;border:1px solid #ccd;border-radius:8px;font-size:15px;background:#fff">
-        <option value="">지하철 실시간: 끄기</option></select>
+      <button id="subToggle" title="지도에 보이는 지역의 지하철 열차 위치" style="flex:1">지하철 표시: 켜짐</button>
       <select id="citySel" style="flex:1;padding:9px;border:1px solid #ccd;border-radius:8px;font-size:15px;background:#fff"><option value="25">대전광역시/계룡시</option></select>
     </div>
     <div class="btns">
@@ -110,7 +109,7 @@
   <p class="muted" style="font-size:11px;text-align:center;margin:4px 0 16px">이 웹은 이용 현황 파악을 위해 접속 시간, 대략적 위치(도시), 기기 종류, IP 일부(앞 두 자리)를 90일 동안 기록합니다.</p>
 </div>
 
-<script src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=327fee0a7fcd20611696232bc631374e"></script>
+<script src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=327fee0a7fcd20611696232bc631374e&libraries=services"></script>
 <script>
 // ===== 설정 =====
 const CONFIG = {
@@ -154,7 +153,7 @@ const MapView = (() => {
   const LL = (lat, lng) => new K.LatLng(lat, lng);
   // 오버레이 묶음(레이어) 관리
   const group = () => { const items = []; return { add(o) { o.setMap(map); items.push(o); return o; }, clear() { items.forEach(o => o.setMap(null)); items.length = 0; }, get size() { return items.length; } }; };
-  const layers = { me: group(), pick: group(), sel: group(), stops: group(), buses: group(), route: group(), routeLine: group(), arrows: group(), trains: group(), trip: group() };
+  const layers = { me: group(), pick: group(), sel: group(), stops: group(), buses: group(), route: group(), routeLine: group(), arrows: group(), trains: group(), trip: group(), pop: group() };
   // HTML 오버레이 하나 만들기
   function ov(lat, lng, html, { z = 1, xa = 0.5, ya = 0.5, title = "", onClick = null } = {}) {
     const el = document.createElement("div"); el.innerHTML = html; if (title) el.title = title;
@@ -198,7 +197,7 @@ const MapView = (() => {
       layers.trains.clear();
       const ST = ["진입", "도착", "출발", "전역 출발"];
       list.forEach(t => layers.trains.add(ov(t.lat, t.lng,
-        `<div class="kb"><span class="plate" style="background:${color}">${t.express ? "급 " : ""}${esc(t.trainNo)} → ${esc(t.destShort)}</span>${TRAIN_SVG(color)}</div>`,
+        `<div class="kb"><span class="plate" style="background:${t.color || color}">${t.express ? "급 " : ""}${esc(t.trainNo)} → ${esc(t.destShort)}</span>${TRAIN_SVG(t.color || color)}</div>`,
         { z: 8, ya: 1, title: `${t.line} ${t.trainNo}열차 · ${t.station} ${ST[t.status] || ""} · ${t.dest}행 · ${t.updn ? "하행/외선" : "상행/내선"}${t.last ? " · 막차" : ""}` })));
       if (fit && list.length) fitLL(list.map(t => [t.lat, t.lng]));
     },
@@ -237,6 +236,7 @@ const MapView = (() => {
         }
       });
     },
+    bounds() { const b = map.getBounds(), sw = b.getSouthWest(), ne = b.getNorthEast(); return { s: sw.getLat(), w: sw.getLng(), n: ne.getLat(), e: ne.getLng() }; },
     center() { const c = map.getCenter(); return { lat: c.getLat(), lng: c.getLng() }; },
     // 빈 곳 선택: PC는 클릭, 휴대폰은 길게 누르기
     onPick(fn) {
@@ -257,6 +257,13 @@ const MapView = (() => {
       marks.forEach(m => layers.trip.add(ov(m.lat, m.lng, m.html, { z: 7, ya: m.ya ?? .5, title: m.title || "" })));
       if (fit) fitLL([...segs.flatMap(s => s.pts), ...marks.map(m => [m.lat, m.lng])], 2, 50);
     },
+    // 지도 위 작은 선택창 (출발/도착)
+    popup(lat, lng, el) {
+      layers.pop.clear();
+      ["mousedown", "touchstart", "click", "dblclick"].forEach(ev => el.addEventListener(ev, e => e.stopPropagation()));
+      layers.pop.add(new K.CustomOverlay({ position: LL(lat, lng), content: el, xAnchor: .5, yAnchor: 1.25, zIndex: 20, clickable: true }));
+    },
+    closePopup() { layers.pop.clear(); layers.pick.clear(); },
     pin(lat, lng) { layers.pick.clear(); layers.pick.add(ov(lat, lng, dot("#7c3aed", 12), { z: 4 })); },
     fitPoints(pts, maxZoom = 17) { fitLL(pts, toLevel(maxZoom)); },
   };
@@ -423,54 +430,72 @@ function ttEstimate(line, tt, dir, nowSec) {
   }
   return out;
 }
-async function loadTtTrains(line, fit) {
-  try {
-    const [tD, tU] = await Promise.all([ttTable(line, "D"), ttTable(line, "U")]);
-    if (curLine !== line) return;
-    const sec = kstNow().sec, color = TT_LINES[line].c;
-    const list = [...ttEstimate(line, tD, "D", sec), ...ttEstimate(line, tU, "U", sec)];
-    MapView.setTrains(list, color, false);
-    if (fit) MapView.fitPoints(TT_LINES[line].st.map(s => [s[2], s[3]]), 14);
-    const tm = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    $("subInfo").innerHTML = `<span class="badge" style="background:${color}">${esc(line)}</span> 운행 ${list.length}대 (시간표 기반 추정) · ${tm} 기준 · 20초마다 갱신` + (list.length ? "" : " · 지금은 운행 시간이 아니에요");
-  } catch (e) { $("subInfo").textContent = line + " 오류: " + e.message; }
-}const sNorm = n => String(n || "").replace(/\(.*?\)/g, "").replace(/역$/, "").replace(/(종착|지선)$/, "").replace(/[\s.·]/g, "");
+// 시간표 노선 하나의 추정 열차 목록
+async function trainsTT(line) {
+  const [tD, tU] = await Promise.all([ttTable(line, "D"), ttTable(line, "U")]);
+  const sec = kstNow().sec, color = TT_LINES[line].c;
+  return [...ttEstimate(line, tD, "D", sec), ...ttEstimate(line, tU, "U", sec)].map(t => ({ ...t, color }));
+}
+const sNorm = n => String(n || "").replace(/\(.*?\)/g, "").replace(/역$/, "").replace(/(종착|지선)$/, "").replace(/[\s.·]/g, "");
 function stationPos(line, name) {
   const n = sNorm(name), routes = SUBWAY_ROUTES[line] || [line];
   return stationIdx.find(s => routes.includes(s.route) && sNorm(s.name) === n) || stationIdx.find(s => sNorm(s.name) === n);
 }
-async function loadTrains(fit) {
-  const line = curLine; if (!line) return;
-  if (TT_LINES[line]) return loadTtTrains(line, fit);
+// 수도권 실시간 노선 하나의 열차 목록
+async function trainsRT(line) {
+  const raw = (await api("/api/subway/pos", { line })).response.body.items;
+  const color = SUBWAY_COLOR[line] || "#334155", list = [];
+  raw.forEach(t => { const s = stationPos(line, t.station); if (!s) return;
+    const off = t.updn ? -0.00025 : 0.00025; // 같은 역 상·하행 열차가 겹치지 않게
+    list.push({ ...t, lat: s.lat + off, lng: s.lng + off, destShort: sNorm(t.dest), color }); });
+  return list;
+}
+// ===== 지하철: 지금 지도에 보이는 지역의 모든 노선을 자동 표시 =====
+let subOn = localStorage.getItem("subOn") !== "0", subBusy = false, subMoveT = null;
+const SUB_MAX_RT = 6; // 수도권 실시간은 한 번에 최대 6개 노선 (서울 API 하루 호출 한도 때문)
+const SEOUL_BOX = { s: 36.85, w: 126.3, n: 38.1, e: 127.85 };
+const boxHit = (a, b) => !(a.e < b.w || a.w > b.e || a.n < b.s || a.s > b.n);
+function lineStations(line) {
+  if (TT_LINES[line]) return TT_LINES[line].st.map(s => [s[2], s[3]]);
+  if (!stationIdx) return [];
+  const routes = SUBWAY_ROUTES[line] || [line];
+  return stationIdx.filter(s => routes.includes(s.route)).map(s => [s.lat, s.lng]);
+}
+async function loadAllTrains() {
+  if (MOCK) return;
+  if (!subOn) { MapView.setTrains([], "", false); $("subInfo").textContent = ""; return; }
+  if (subBusy || document.hidden) return;
+  const b = MapView.bounds();
+  if (MapView.zoom() < 9) { MapView.setTrains([], "", false); $("subInfo").textContent = "지도를 조금 확대하면 지하철 열차가 표시돼요"; return; }
+  subBusy = true;
   try {
-    if (!stationIdx) stationIdx = (await api("/api/subway/stations")).response.body.items;
-    const raw = (await api("/api/subway/pos", { line })).response.body.items;
-    if (line !== curLine) return;
-    const list = [];
-    raw.forEach(t => { const s = stationPos(line, t.station); if (!s) return;
-      // 같은 역의 상·하행 열차가 겹치지 않게 살짝 띄움
-      const off = t.updn ? -0.00025 : 0.00025;
-      list.push({ ...t, lat: s.lat + off, lng: s.lng + off, destShort: sNorm(t.dest) }); });
-    MapView.setTrains(list, SUBWAY_COLOR[line] || "#334155", fit);
-    const tm = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    $("subInfo").innerHTML = `<span class="badge" style="background:${SUBWAY_COLOR[line]}">${esc(line)}</span> 운행 ${raw.length}대` +
-      (list.length < raw.length ? ` (지도 표시 ${list.length}대)` : "") + ` · ${tm} 기준 · 20초마다 갱신` + (raw.length ? "" : " · 지금 운행 정보 없음");
-  } catch (e) { $("subInfo").textContent = "지하철 오류: " + e.message; }
+    if (!stationIdx && boxHit(b, SEOUL_BOX)) { try { stationIdx = (await api("/api/subway/stations")).response.body.items; } catch (e) {} }
+    const inB = p => p[0] > b.s && p[0] < b.n && p[1] > b.w && p[1] < b.e;
+    const vis = l => lineStations(l).filter(inB).length;
+    const tt = Object.keys(TT_LINES).filter(l => vis(l) > 0);
+    const rt = Object.keys(SUBWAY_COLOR).map(l => [l, vis(l)]).filter(x => x[1] > 0).sort((x, y) => y[1] - x[1]).slice(0, SUB_MAX_RT).map(x => x[0]);
+    const res = await Promise.all([...tt.map(l => trainsTT(l).then(v => [l, v, 1]).catch(() => [l, null, 1])), ...rt.map(l => trainsRT(l).then(v => [l, v, 0]).catch(() => [l, null, 0]))]);
+    if (!subOn) return;
+    const all = res.flatMap(r => r[1] || []);
+    MapView.setTrains(all, "", false);
+    const tm = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+    $("subInfo").innerHTML = res.length
+      ? res.map(([l, v, est]) => `<span class="badge" style="background:${TT_LINES[l] ? TT_LINES[l].c : SUBWAY_COLOR[l]}">${esc(l)}</span>${v ? v.length + "대" + (est ? "(추정)" : "") : "오류"}`).join(" ") + ` · ${tm} 기준 · 20초마다 갱신`
+      : "지도에 보이는 곳에 지하철 노선이 없어요";
+  } finally { subBusy = false; }
 }
-function setLine(line, fit = true) {
-  if (line && fit) track("subway", line);
-  curLine = line; localStorage.setItem("subwayLine", line);
+function setSubOn(on) {
+  subOn = on; localStorage.setItem("subOn", on ? "1" : "0");
+  $("subToggle").textContent = on ? "지하철 표시: 켜짐" : "지하철 표시: 꺼짐";
+  $("subToggle").className = on ? "" : "sub";
   clearInterval(subTimer);
-  if (!line) { MapView.setTrains([], "", false); $("subInfo").textContent = ""; return; }
-  $("subInfo").textContent = line + " 열차 위치 불러오는 중...";
-  loadTrains(fit);
-  subTimer = setInterval(() => loadTrains(false), 20000);
+  if (on) { track("subway", "auto"); subTimer = setInterval(loadAllTrains, 20000); }
+  loadAllTrains();
 }
-$("subwaySel").innerHTML = '<option value="">지하철: 끄기</option>' +
-  '<optgroup label="수도권 (실시간)">' + Object.keys(SUBWAY_COLOR).map(l => `<option value="${l}">${l} 실시간</option>`).join("") + '</optgroup>' +
-  '<optgroup label="그 외 (시간표 추정)">' + Object.keys(TT_LINES).map(l => `<option value="${l}">${l} (추정)</option>`).join("") + '</optgroup>';
-$("subwaySel").onchange = () => setLine($("subwaySel").value);
-if (!MOCK && localStorage.getItem("subwayLine")) { $("subwaySel").value = localStorage.getItem("subwayLine"); setLine($("subwaySel").value, false); }
+$("subToggle").onclick = () => setSubOn(!subOn);
+MapView.onMoveEnd(() => { if (!subOn) return; clearTimeout(subMoveT); subMoveT = setTimeout(loadAllTrains, 900); });
+document.addEventListener("visibilitychange", () => !document.hidden && subOn && loadAllTrains());
+setSubOn(subOn);
 
 // ===== 정류장 (내 위치 / 지도 지점 / 검색) =====
 function renderStops(stops, origin, title) {
@@ -551,7 +576,7 @@ $("citySel").onchange = async () => {
   try { const p = await cityCenter(name); MapView.fitPoints([[p.lat, p.lng]]); await stopsAt(p, name + " 중심 주변 정류장"); }
   catch (e) { $("stops").textContent = "오류: " + e.message + " (정류장 이름으로 검색해 보세요)"; }
 };
-MapView.onPick(p => { MapView.pin(p.lat, p.lng); stopsAt(p, "선택한 지점 주변 정류장"); Trip.offerPick(p); });
+MapView.onPick(p => { MapView.pin(p.lat, p.lng); Trip.pickAt(p); });
 
 // ===== 도착 정보 =====
 function clearBus() {
@@ -1007,6 +1032,26 @@ const Trip = (() => {
     $("tpF").onclick = () => setPlace("from", { ...pl, name: "지도 지점(출발)" }, true);
     $("tpT").onclick = () => setPlace("to", { ...pl, name: "지도 지점(도착)" }, true);
   }
+  // 지도 빈 곳 선택 → 출발/도착 고르기
+  const geocoder = kakao.maps.services ? new kakao.maps.services.Geocoder() : null;
+  function pickAt(p) {
+    const pl = { name: "지도에서 고른 곳", lat: p.lat, lng: p.lng };
+    const el = document.createElement("div");
+    el.style.cssText = "background:#fff;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.3);padding:8px 10px;font-size:13px;min-width:170px;text-align:center";
+    el.innerHTML = '<div class="pnm" style="font-weight:700;margin-bottom:6px;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">이 위치</div>' +
+      '<div style="display:flex;gap:6px;justify-content:center"><button class="sm pf" style="background:#16a34a">출발</button><button class="sm pt" style="background:#dc2626">도착</button><button class="sub sm px">✕</button></div>';
+    if (geocoder) geocoder.coord2Address(p.lng, p.lat, (r, s) => {
+      if (s !== kakao.maps.services.Status.OK || !r[0]) return;
+      const ra = r[0].road_address, ad = r[0].address;
+      pl.name = (ra && ra.building_name) || (ra && ra.address_name) || (ad && ad.address_name) || pl.name;
+      el.querySelector(".pnm").textContent = pl.name;
+    });
+    el.querySelector(".pf").onclick = () => { MapView.closePopup(); setPlace("from", { ...pl });
+      if (st.to) search(); else { $("tripCard").scrollIntoView({ behavior: "smooth", block: "start" }); $("tRes").innerHTML = '<div class="muted" style="margin-top:6px">도착지를 검색하거나 지도에서 눌러 "도착"을 고르세요.</div>'; } };
+    el.querySelector(".pt").onclick = () => { MapView.closePopup(); setPlace("to", { ...pl }); search(); $("tripCard").scrollIntoView({ behavior: "smooth", block: "start" }); };
+    el.querySelector(".px").onclick = () => MapView.closePopup();
+    MapView.popup(p.lat, p.lng, el);
+  }
   function clear() { st.seq++; st.routes = []; st.walk = null; st.sel = -1; $("tRes").innerHTML = ""; $("tPlaces").innerHTML = ""; $("tClear").hidden = true; MapView.setTrip([], [], false); }
   // 입력 연결
   $("tTo").addEventListener("input", () => { st.to = null; });
@@ -1019,7 +1064,7 @@ const Trip = (() => {
     if (st.to && st.to.me) st.to = { ...st.to, me: false }; if (st.from && st.to) search(); };
   $("tClear").onclick = clear;
   drawRecent();
-  return { offerPick, search, setPlace, clear };
+  return { offerPick, pickAt, search, setPlace, clear };
 })();
 </script>
 </body>
