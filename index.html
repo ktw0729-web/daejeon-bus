@@ -149,6 +149,7 @@ const MapView = (() => {
     level: savedView && savedView.lv ? savedView.lv : 4 });
   map.addControl(new K.MapTypeControl(), K.ControlPosition.TOPRIGHT);
   map.addControl(new K.ZoomControl(), K.ControlPosition.RIGHT);
+  let rzT = null; window.addEventListener("resize", () => { clearTimeout(rzT); rzT = setTimeout(() => { const c = map.getCenter(); map.relayout(); map.setCenter(c); }, 200); });
   K.event.addListener(map, "idle", () => { const c = map.getCenter(); localStorage.setItem("view", JSON.stringify({ lat: c.getLat(), lng: c.getLng(), lv: map.getLevel() })); });
   const LL = (lat, lng) => new K.LatLng(lat, lng);
   // 오버레이 묶음(레이어) 관리
@@ -611,8 +612,9 @@ $("refresh").onclick = () => curStop && renderArrivals(curStop);
 let busTimer = null, curBus = null;
 async function showBuses(routeId, routeNo, city = 25, refresh = false) {
   curBus = { routeId, routeNo, city };
+  if (!refresh && typeof Trip !== "undefined") Trip.clear(); // 길찾기 경로는 지움
   if (!refresh) track("bus", routeNo + "번 (" + city + ")");
-  const routeP = refresh ? null : loadRoute(routeId, city).then(stops => { focusStop(stops); return stops; });
+  const routeP = refresh ? null : loadRoute(routeId, city, routeNo).then(stops => { focusStop(stops); return stops; });
   try {
     const buses = toArr(await api("/api/buslocs", { routeId, cityCode: city }))
       .map(b => ({ route: b.routenm || routeNo, plate: b.vehicleno, at: b.nodenm, ord: +b.nodeord, lat: +b.gpslati, lng: +b.gpslong }));
@@ -732,9 +734,33 @@ async function osrmPath(pts) {
   }
   return legs.flatMap(l => l.pts);
 }
-async function roadShape(routeId, stops, city) {
-  const key = "shape2:" + routeId;
-  try { const c = JSON.parse(localStorage.getItem(key) || "null"); if (c && Date.now() - c.t < 7 * 864e5) return c.lines; } catch {}
+// 카카오 대중교통 경로의 '이 버스' 구간 좌표 = 실제 버스가 다니는 길
+// 정류장 8개씩 끊어서 조회하고, 못 찾은 구간만 OSRM 도로 경로로 메움
+const kNm = s => String(s || "").replace(/\(.*?\)|[\s.·]/g, "");
+async function kakaoBusPath(S, routeNo, K = 8) {
+  const no = String(routeNo).replace(/\s/g, ""), out = []; let pos = 0, miss = 0, ok = 0;
+  while (pos < S.length - 1) {
+    const end = Math.min(pos + K, S.length - 1);
+    let st = null;
+    try {
+      const tj = await api("/api/transit", { sx: S[pos].lng.toFixed(6), sy: S[pos].lat.toFixed(6), ex: S[end].lng.toFixed(6), ey: S[end].lat.toFixed(6), long: 1 });
+      const cand = (tj.routes || []).flatMap(r => r.steps).filter(s => s.properties.type === "BUS" && s.path?.points?.length &&
+        (s.properties.vehicles || []).some(v => String(v.name).replace(/\s/g, "") === no));
+      const first = kNm(S[pos].name);
+      cand.sort((a, b) => (kNm(b.properties.stops?.[0]?.name) === first) - (kNm(a.properties.stops?.[0]?.name) === first) || (b.properties.stops || []).length - (a.properties.stops || []).length);
+      st = cand[0] || null;
+    } catch (e) { if (/KAKAO|429|quota|한도/i.test(e.message)) throw e; }
+    let idx = -1;
+    if (st) { const ln = kNm(st.properties.stops?.at(-1)?.name); for (let k = pos + 1; k <= Math.min(S.length - 1, end + 3); k++) if (kNm(S[k].name) === ln) idx = k; }
+    if (st && idx > pos) { out.push(...st.path.points.map(p => [+p[1].toFixed(5), +p[0].toFixed(5)])); pos = idx; ok++; }
+    else { miss++; try { out.push(...await osrmPath(S.slice(pos, end + 1))); } catch { out.push(...S.slice(pos, end + 1).map(s => [s.lat, s.lng])); } pos = end; }
+  }
+  if (!ok) throw new Error("카카오 버스 경로 없음");
+  return out;
+}
+async function roadShape(routeId, stops, city, routeNo) {
+  const key = "shape3:" + routeId;
+  try { const c = JSON.parse(localStorage.getItem(key) || "null"); if (c && Date.now() - c.t < 30 * 864e5) return c.lines; } catch {}
   if (+city === 11) { // 서울: 서울시 API가 실제 노선 좌표를 줌 → 반환점에서 두 방향으로 나눔
     const path = toArr(await api("/api/routepath", { routeId, cityCode: 11 })).map(p => [+(+p.gpslati).toFixed(5), +(+p.gpslong).toFixed(5)]);
     if (path.length < 2) throw new Error("서울 노선 경로 없음");
@@ -746,6 +772,11 @@ async function roadShape(routeId, stops, city) {
     return lines;
   }
   const d0 = stops.filter(s => !s.dir), d1 = stops.filter(s => s.dir === 1);
+  if (routeNo) try {
+    const kl = [await kakaoBusPath(d1.length ? [...d0, d1[0]] : d0, routeNo), d1.length > 1 ? await kakaoBusPath(d1, routeNo) : []];
+    try { localStorage.setItem(key, JSON.stringify({ t: Date.now(), lines: kl })); } catch {}
+    return kl;
+  } catch (e) { console.warn("카카오 노선 경로 실패, OSRM 사용", e); }
   const lines = [
     await osrmPath(d1.length ? [...d0, d1[0]] : d0), // 기점→종점 (반환점까지 연결)
     d1.length > 1 ? await osrmPath(d1) : [],
@@ -760,13 +791,13 @@ function bearing(a, b) {
   return (Math.atan2(y, x) / r + 360) % 360;
 }
 const routeCache = {};
-async function loadRoute(routeId, city) {
+async function loadRoute(routeId, city, routeNo) {
   try {
     const stops = routeCache[routeId] ||= toArr(await api("/api/routestops", { routeId, cityCode: city }))
       .map(s => ({ id: s.nodeid, ord: +s.nodeord, dir: +s.updowncd || 0, name: s.nodenm, lat: +s.gpslati, lng: +s.gpslong }))
       .filter(s => s.lat && s.lng).sort((a, b) => a.ord - b.ord);
     MapView.setRoute(stops, s => showArrivals({ id: s.id, name: s.name, city, lat: s.lat, lng: s.lng }));
-    if (!MOCK && stops.length > 1) roadShape(routeId, stops, city)
+    if (!MOCK && stops.length > 1) roadShape(routeId, stops, city, routeNo)
       .then(lines => curBus && curBus.routeId === routeId && MapView.setRouteLines(lines))
       .catch(e => { console.warn("도로 경로 실패", e); });
     return stops;
@@ -988,7 +1019,7 @@ const Trip = (() => {
     if (st.to && st.to.me) st.to = { ...st.to, me: false }; if (st.from && st.to) search(); };
   $("tClear").onclick = clear;
   drawRecent();
-  return { offerPick, search, setPlace };
+  return { offerPick, search, setPlace, clear };
 })();
 </script>
 </body>
