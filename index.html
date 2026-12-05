@@ -801,7 +801,7 @@ const Trip = (() => {
   const clock = s => new Date(Date.now() + s * 1000).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
   const km = m => m >= 1000 ? (m / 1000).toFixed(1) + "km" : Math.round(m) + "m";
   const won = f => !f ? "" : f.value != null ? f.value.toLocaleString() + "원" : f.min != null ? f.min.toLocaleString() + "~" + f.max.toLocaleString() + "원" : "";
-  const vName = p => (p.vehicles || []).map(v => v.name).join(", ") || p.guidance;
+  const vName = p => [...new Set((p.vehicles || []).map(v => v.name))].join(", ") || p.guidance;
   const recent = () => JSON.parse(localStorage.getItem("tripRecent") || "[]");
   const saveRecent = pl => { if (pl.me) return; const r = recent().filter(x => x.name !== pl.name); r.unshift({ name: pl.name, lat: pl.lat, lng: pl.lng }); localStorage.setItem("tripRecent", JSON.stringify(r.slice(0, 6))); drawRecent(); };
   function drawRecent() {
@@ -819,7 +819,7 @@ const Trip = (() => {
     const c = me || MapView.center();
     $("tPlaces").innerHTML = '<div class="muted">"' + esc(q) + '" 찾는 중...</div>';
     try {
-      const docs = (await api("/api/place", { q, x: c.lng, y: c.lat })).documents || [];
+      const docs = (await api("/api/place", { q, x: (+c.lng).toFixed(6), y: (+c.lat).toFixed(6) })).documents || [];
       $("tPlaces").innerHTML = docs.length ? '<div class="muted" style="font-size:12px;margin-top:6px">' + (which === "from" ? "출발" : "도착") + '지를 고르세요</div>' : '<div class="muted">검색 결과가 없어요.</div>';
       docs.forEach(d => {
         const el = document.createElement("div"); el.className = "place";
@@ -957,13 +957,15 @@ const Trip = (() => {
       const ns = await nearStops(p0[0], p0[1]); if (!ns.length) return;
       const want = norm(q.stops?.[0]?.name);
       const cand = ns.filter(s => norm(s.name) === want).sort((a, b) => dist(a, { lat: p0[0], lng: p0[1] }) - dist(b, { lat: p0[0], lng: p0[1] }));
-      const stop = cand[0] || ns.sort((a, b) => dist(a, { lat: p0[0], lng: p0[1] }) - dist(b, { lat: p0[0], lng: p0[1] }))[0];
+      const stops = (cand.length ? cand : ns.sort((a, b) => dist(a, { lat: p0[0], lng: p0[1] }) - dist(b, { lat: p0[0], lng: p0[1] }))).slice(0, 3);
       const names = (q.vehicles || []).map(v => String(v.name).replace(/\s/g, ""));
-      const arrs = toArr(await api("/api/arrivals", { nodeId: stop.id, cityCode: stop.city }))
+      // 같은 이름 정류장(방향별·세종 경계 등)이 여러 개라 모두 조회해서 합침
+      const arrs = (await Promise.all(stops.map(s => api("/api/arrivals", { nodeId: s.id, cityCode: s.city }).then(toArr).catch(() => [])))).flat()
         .filter(a => { const rn = String(a.routeno).replace(/\s/g, ""); return names.some(n => rn === n || rn.replace(/^(급행|마을|지선|간선|광역|외곽)/, "") === n || rn.endsWith("번") && rn.slice(0, -1) === n); })
         .sort((a, b) => +a.arrtime - +b.arrtime);
       if (my !== st.seq || !el()) return;
-      el().textContent = arrs.length ? "실시간: " + arrs.slice(0, 2).map(a => a.routeno + " " + fmtArr(+a.arrtime) + (a.arrprevstationcnt ? " (" + a.arrprevstationcnt + "정류장 전)" : "")).join(", ") : "실시간 도착 정보 없음";
+      const seen = new Set(); const arrU = arrs.filter(a => { const k = a.routeno + "|" + a.arrtime; if (seen.has(k)) return false; seen.add(k); return true; });
+      el().textContent = arrU.length ? "실시간: " + arrU.slice(0, 2).map(a => a.routeno + " " + fmtArr(+a.arrtime) + (a.arrprevstationcnt ? " (" + a.arrprevstationcnt + "정류장 전)" : "")).join(", ") : "실시간 도착 정보 없음";
       if (!arrs.length) el().style.color = "#667";
     } catch (e) { if (el()) { el().textContent = ""; } }
   }
