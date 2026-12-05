@@ -7,7 +7,11 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="전국 버스">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>전국 버스</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <style>
   *{box-sizing:border-box}
   body{margin:0;font-family:-apple-system,"Malgun Gothic","Apple SD Gothic Neo",sans-serif;font-size:15px;color:#1a1a1a;background:#f4f5f7}
@@ -55,7 +59,7 @@
 <div id="map"></div>
 <div id="panel">
   <div class="card">
-    <h2><span>전국 버스 <span class="muted">실시간 도착 · 버스 위치</span></span></h2>
+    <h2><span>전국 버스 <span class="muted">실시간 도착 · 버스 위치</span></span><button class="sm" id="installBtn" hidden>앱 설치</button></h2>
     <div class="btns" style="flex-wrap:nowrap;margin-bottom:8px">
       <select id="subwaySel" title="수도권 지하철 실시간 열차 위치" style="flex:1;padding:9px;border:1px solid #ccd;border-radius:8px;font-size:15px;background:#fff">
         <option value="">지하철 실시간: 끄기</option></select>
@@ -492,7 +496,13 @@ MapView.onMoveEnd(() => {
   }, 700);
 });
 loadCities();
-track("open", curCity.name);
+track("open", curCity.name + (matchMedia("(display-mode: standalone)").matches ? " (앱)" : ""));
+// ===== 앱 설치 (PWA) =====
+if ("serviceWorker" in navigator && !MOCK) navigator.serviceWorker.register("sw.js").catch(() => {});
+let installEvt = null;
+window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; $("installBtn").hidden = false; });
+$("installBtn").onclick = async () => { if (!installEvt) return; installEvt.prompt(); const r = await installEvt.userChoice; if (r.outcome === "accepted") { $("installBtn").hidden = true; track("install"); } installEvt = null; };
+window.addEventListener("appinstalled", () => { $("installBtn").hidden = true; });
 setTimeout(async () => { const c = MapView.center(); try { const ns = await nearStops(c.lat, c.lng); detectCity(ns); MapView.setStops(ns, showArrivals); } catch (e) {} }, 300);
 $("citySel").onchange = async () => {
   const code = +$("citySel").value, name = $("citySel").selectedOptions[0].textContent;
