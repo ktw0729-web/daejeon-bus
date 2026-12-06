@@ -241,7 +241,7 @@ const MapView = (() => {
     // 빈 곳 선택: PC는 클릭, 휴대폰은 길게 누르기
     onPick(fn) {
       const mobile = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
-      if (!mobile) K.event.addListener(map, "click", e => fn({ lat: e.latLng.getLat(), lng: e.latLng.getLng() }));
+      K.event.addListener(map, "click", e => fn({ lat: e.latLng.getLat(), lng: e.latLng.getLng() })); // 탭(PC 클릭 포함)
       K.event.addListener(map, "rightclick", e => fn({ lat: e.latLng.getLat(), lng: e.latLng.getLng() }));
       const box = document.getElementById("map"); let tm = null, sx = 0, sy = 0;
       box.addEventListener("touchstart", e => { if (e.touches.length !== 1) return; const t = e.touches[0]; sx = t.clientX; sy = t.clientY;
@@ -261,7 +261,10 @@ const MapView = (() => {
     popup(lat, lng, el) {
       layers.pop.clear();
       ["mousedown", "touchstart", "click", "dblclick"].forEach(ev => el.addEventListener(ev, e => e.stopPropagation()));
-      layers.pop.add(new K.CustomOverlay({ position: LL(lat, lng), content: el, xAnchor: .5, yAnchor: 1.25, zIndex: 20, clickable: true }));
+      // 지도 맨 위를 누르면 창이 밖으로 잘리므로 아래로 펼침
+      let below = false;
+      try { below = map.getProjection().containerPointFromCoords(LL(lat, lng)).y < 150; } catch (e) {}
+      layers.pop.add(new K.CustomOverlay({ position: LL(lat, lng), content: el, xAnchor: .5, yAnchor: below ? -0.25 : 1.25, zIndex: 20, clickable: true }));
     },
     closePopup() { layers.pop.clear(); layers.pick.clear(); },
     pin(lat, lng) { layers.pick.clear(); layers.pick.add(ov(lat, lng, dot("#7c3aed", 12), { z: 4 })); },
