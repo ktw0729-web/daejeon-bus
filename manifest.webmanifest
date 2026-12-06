@@ -1,7 +1,7 @@
 {
-  "name": "전국 버스",
-  "short_name": "전국 버스",
-  "description": "실시간 버스 도착·위치, 지하철 열차 위치",
+  "name": "대전 버스·지하철",
+  "short_name": "대전버스",
+  "description": "대전 실시간 버스 도착·위치, 버스·지하철 길찾기, 지하철 열차 위치",
   "id": "/daejeon-bus/",
   "start_url": "/daejeon-bus/?source=app",
   "scope": "/daejeon-bus/",

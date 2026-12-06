@@ -6,9 +6,9 @@
 <meta name="theme-color" content="#2563eb">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="전국 버스">
+<meta name="apple-mobile-web-app-title" content="대전 버스·지하철">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<title>전국 버스</title>
+<title>대전 버스·지하철</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -75,10 +75,10 @@
 <div id="map"></div>
 <div id="panel">
   <div class="card">
-    <h2><span>전국 버스 <span class="muted">실시간 도착 · 버스 위치</span></span><button class="sm" id="installBtn" hidden>앱 설치</button></h2>
+    <h2><span>대전 버스·지하철 <span class="muted">실시간 도착 · 버스 위치</span></span><button class="sm" id="installBtn" hidden>앱 설치</button></h2>
     <div class="btns" style="flex-wrap:nowrap;margin-bottom:8px">
       <button id="subToggle" title="지도에 보이는 지역의 지하철 열차 위치" style="flex:1">지하철 표시: 켜짐</button>
-      <select id="citySel" style="flex:1;padding:9px;border:1px solid #ccd;border-radius:8px;font-size:15px;background:#fff"><option value="25">대전광역시/계룡시</option></select>
+      <select id="citySel" hidden style="flex:1;padding:9px;border:1px solid #ccd;border-radius:8px;font-size:15px;background:#fff"><option value="25">대전광역시/계룡시</option></select>
     </div>
     <div class="btns">
       <button id="goMe">내 위치 · 주변 정류장</button>
