@@ -393,12 +393,19 @@ const ttCache = {};
 function kstNow() { const d = new Date(Date.now() + 9 * 3600e3); return { sec: d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds(), dow: d.getUTCDay() }; }
 function ttDayType() { const k = kstNow(); const dow = k.sec < 3 * 3600 ? (k.dow + 6) % 7 : k.dow; return dow === 6 ? "02" : dow === 0 ? "03" : "01"; }
 async function ttTable(line, dir) {
-  const key = line + dir + ttDayType();
+  const day0 = ttDayType(), key = line + dir + day0;
   if (ttCache[key]) return ttCache[key];
-  const ids = TT_LINES[line].st.map(s => s[0]), merged = {};
-  for (let i = 0; i < ids.length; i += 22) {
-    const part = (await api("/api/subtt", { ids: ids.slice(i, i + 22).join(","), dir, day: ttDayType() })).response.body.items;
-    Object.assign(merged, part);
+  const ids = TT_LINES[line].st.map(s => s[0]);
+  // 시간표가 비어 있는 요일(예: 대전 1호선 토요일)은 다른 요일 시간표로 대신 씀
+  const order = day0 === "02" ? ["02", "03", "01"] : day0 === "03" ? ["03", "02", "01"] : ["01"];
+  let merged = {};
+  for (const day of order) {
+    merged = {};
+    for (let i = 0; i < ids.length; i += 22) {
+      const part = (await api("/api/subtt", { ids: ids.slice(i, i + 22).join(","), dir, day })).response.body.items;
+      Object.assign(merged, part);
+    }
+    if (Object.values(merged).some(v => v && v.length)) break;
   }
   return ttCache[key] = merged;
 }
