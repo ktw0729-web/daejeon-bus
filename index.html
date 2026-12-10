@@ -82,6 +82,7 @@
     </div>
     <div class="btns">
       <button id="goMe">내 위치 · 주변 정류장</button>
+      <button class="sub" id="goReset">초기화</button>
       <button class="sub" id="busRefresh" hidden>버스 위치 새로고침</button>
       <button class="sub" id="busStop" hidden>자동갱신 끄기</button>
     </div>
@@ -209,6 +210,7 @@ const MapView = (() => {
         { z: 10, ya: 1, title: `${b.route}번 ${plate4(b.plate)}${b.at ? " · " + b.at : ""}` })));
       if (fit && list.length && !layers.route.size) fitLL(list.map(b => [b.lat, b.lng]));
     },
+    clearSel() { layers.sel.clear(); },
     highlight(s) { layers.sel.clear(); layers.sel.add(ov(s.lat, s.lng, '<div style="width:26px;height:26px;border-radius:50%;border:4px solid #f59e0b;box-sizing:border-box"></div>', { z: 4, title: s.name })); },
     setRoute(stops, onRouteStop) {
       layers.route.clear(); layers.routeLine.clear(); layers.arrows.clear(); curLines = []; // 도로 경로가 올 때까지는 정류장 점만
@@ -1096,6 +1098,16 @@ const Trip = (() => {
   drawRecent();
   return { offerPick, pickAt, search, setPlace, clear };
 })();
+
+// ===== 초기화: 버스·도착정보·길찾기를 처음 상태로 (내 위치 표시와 지도 위치는 그대로) =====
+$("goReset").onclick = () => {
+  clearBus();
+  clearInterval(refreshTimer); refreshTimer = null; curStop = null;
+  $("stopName").textContent = ""; $("refresh").hidden = true;
+  $("arrivals").textContent = "지도에서 정류장을 선택하세요.";
+  Trip.clear(); Trip.setPlace("from", null); Trip.setPlace("to", null);
+  MapView.closePopup(); MapView.clearSel();
+};
 </script>
 </body>
 </html>
