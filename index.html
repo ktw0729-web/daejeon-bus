@@ -586,7 +586,27 @@ $("citySel").onchange = async () => {
   try { const p = await cityCenter(name); MapView.fitPoints([[p.lat, p.lng]]); await stopsAt(p, name + " 중심 주변 정류장"); }
   catch (e) { $("stops").textContent = "오류: " + e.message + " (정류장 이름으로 검색해 보세요)"; }
 };
-MapView.onPick(p => { MapView.pin(p.lat, p.lng); Trip.pickAt(p); });
+// 탭한 곳이 건물 안일 때만 건물 정보를 돌려준다 (OSM 건물 데이터, 무료·키 없음). 건물이 아니면 null.
+async function findBuilding(lat, lng) {
+  const q = `[out:json][timeout:8];is_in(${lat},${lng})->.a;nwr(pivot.a)["building"];out tags center 1;`;
+  const r = await fetch("https://overpass-api.de/api/interpreter", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: "data=" + encodeURIComponent(q),
+    signal: AbortSignal.timeout(7000),
+  });
+  if (!r.ok) throw new Error("건물 조회 실패 " + r.status);
+  const e = (await r.json()).elements?.[0];
+  if (!e) return null;
+  return { name: e.tags?.name || null, lat: e.center.lat, lng: e.center.lon };
+}
+let pickSeq = 0;
+MapView.onPick(async p => {
+  const my = ++pickSeq;
+  const b = await findBuilding(p.lat, p.lng).catch(e => { console.warn(e.message); return null; });
+  if (my !== pickSeq || !b) return; // 건물이 아니거나 더 최근 탭이 있으면 무시
+  MapView.pin(b.lat, b.lng); Trip.pickAt(b);
+});
 
 // ===== 도착 정보 =====
 function clearBus() {
@@ -1045,12 +1065,12 @@ const Trip = (() => {
   // 지도 빈 곳 선택 → 출발/도착 고르기
   const geocoder = kakao.maps.services ? new kakao.maps.services.Geocoder() : null;
   function pickAt(p) {
-    const pl = { name: "지도에서 고른 곳", lat: p.lat, lng: p.lng };
+    const pl = { name: p.name || "지도에서 고른 곳", lat: p.lat, lng: p.lng };
     const el = document.createElement("div");
     el.style.cssText = "background:#fff;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.3);padding:8px 10px;font-size:13px;min-width:170px;text-align:center";
     el.innerHTML = '<div class="pnm" style="font-weight:700;margin-bottom:6px;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">이 위치</div>' +
       '<div style="display:flex;gap:6px;justify-content:center"><button class="sm pf" style="background:#16a34a">출발</button><button class="sm pt" style="background:#dc2626">도착</button><button class="sub sm px">✕</button></div>';
-    if (geocoder) geocoder.coord2Address(p.lng, p.lat, (r, s) => {
+    if (geocoder && !p.name) geocoder.coord2Address(p.lng, p.lat, (r, s) => {
       if (s !== kakao.maps.services.Status.OK || !r[0]) return;
       const ra = r[0].road_address, ad = r[0].address;
       pl.name = (ra && ra.building_name) || (ra && ra.address_name) || (ad && ad.address_name) || pl.name;
