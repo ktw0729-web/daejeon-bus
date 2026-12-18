@@ -891,11 +891,14 @@ const Trip = (() => {
   const km = m => m >= 1000 ? (m / 1000).toFixed(1) + "km" : Math.round(m) + "m";
   const won = f => !f ? "" : f.value != null ? f.value.toLocaleString() + "원" : f.min != null ? f.min.toLocaleString() + "~" + f.max.toLocaleString() + "원" : "";
   const vName = p => [...new Set((p.vehicles || []).map(v => v.name))].join(", ") || p.guidance;
+  // 마지막으로 누른 입력칸(출발/도착). 최근·즐겨찾기 칩이 여기에 들어가고, 쓰고 나면 도착으로 돌아간다
+  let tgt = "to";
+  const takeTarget = () => { const w = tgt; tgt = "to"; return w; };
   const recent = () => JSON.parse(localStorage.getItem("tripRecent") || "[]");
   const saveRecent = pl => { if (pl.me) return; const r = recent().filter(x => x.name !== pl.name); r.unshift({ name: pl.name, lat: pl.lat, lng: pl.lng }); localStorage.setItem("tripRecent", JSON.stringify(r.slice(0, 6))); drawRecent(); };
   function drawRecent() {
     const r = recent(); $("tRecent").innerHTML = r.length ? '<span class="muted">최근:</span>' : "";
-    r.forEach(pl => { const b = document.createElement("button"); b.className = "sub sm"; b.textContent = pl.name; b.onclick = () => setPlace("to", pl, true); $("tRecent").appendChild(b); });
+    r.forEach(pl => { const b = document.createElement("button"); b.className = "sub sm"; b.textContent = pl.name; b.onclick = () => setPlace(takeTarget(), pl, true); $("tRecent").appendChild(b); });
   }
   function setPlace(which, pl, go = false) {
     st[which] = pl; $(which === "from" ? "tFrom" : "tTo").value = pl ? pl.name : "";
@@ -1087,6 +1090,8 @@ const Trip = (() => {
   }
   function clear() { st.seq++; st.routes = []; st.walk = null; st.sel = -1; $("tRes").innerHTML = ""; $("tPlaces").innerHTML = ""; $("tClear").hidden = true; MapView.setTrip([], [], false); }
   // 입력 연결
+  $("tFrom").addEventListener("focus", () => { tgt = "from"; });
+  $("tTo").addEventListener("focus", () => { tgt = "to"; });
   $("tTo").addEventListener("input", () => { st.to = null; Fav.draw(); });
   $("tFrom").addEventListener("input", () => { st.from = null; Fav.draw(); });
   $("tTo").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); st.to ? search() : placeSearch("to"); } });
@@ -1097,7 +1102,7 @@ const Trip = (() => {
     if (st.to && st.to.me) st.to = { ...st.to, me: false }; Fav.draw(); if (st.from && st.to) search(); };
   $("tClear").onclick = clear;
   drawRecent();
-  return { offerPick, pickAt, search, setPlace, clear, get: w => st[w] };
+  return { offerPick, pickAt, search, setPlace, clear, get: w => st[w], takeTarget };
 })();
 
 // ===== 초기화: 버스·도착정보·길찾기를 처음 상태로 (내 위치 표시와 지도 위치는 그대로) =====
@@ -1129,8 +1134,8 @@ const Fav = (() => {
     l.forEach(f => {
       const w = document.createElement("span"); w.style.cssText = "display:inline-flex;gap:2px";
       const b = document.createElement("button"); b.className = "sub sm"; b.textContent = (f.t === "stop" ? "🚏 " : "📍 ") + f.name;
-      b.title = f.t === "stop" ? "도착정보 보기" : "도착지로 길찾기";
-      b.onclick = () => f.t === "stop" ? showArrivals({ id: f.id, name: f.name, city: f.city, lat: f.lat, lng: f.lng }) : Trip.setPlace("to", { name: f.name, lat: f.lat, lng: f.lng }, true);
+      b.title = f.t === "stop" ? "도착정보 보기" : "출발 칸을 눌렀으면 출발지로, 아니면 도착지로";
+      b.onclick = () => f.t === "stop" ? showArrivals({ id: f.id, name: f.name, city: f.city, lat: f.lat, lng: f.lng }) : Trip.setPlace(Trip.takeTarget(), { name: f.name, lat: f.lat, lng: f.lng }, true);
       const x = document.createElement("button"); x.className = "sub sm"; x.textContent = "✕"; x.title = "삭제"; x.onclick = () => toggle(f);
       w.append(b, x); box.appendChild(w);
     });
