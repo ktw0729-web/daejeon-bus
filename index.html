@@ -89,17 +89,17 @@
     <div id="subInfo" class="muted" style="font-size:12px;margin-bottom:4px"></div>
     <div id="busInfo" class="muted" style="margin-top:8px"></div>
   </div>
-  <div class="card" id="favCard"><h2><span>★ 즐겨찾기</span></h2><div id="favList" class="chips" style="margin-top:0"></div></div>
   <div class="card" id="tripCard"><h2><span>길찾기 <span class="muted">걷기 · 버스 · 지하철</span></span><button class="sub sm" id="tClear" hidden>지우기</button></h2>
     <div class="btns" style="flex-wrap:nowrap"><span class="tlabel s">출발</span><input id="tFrom" placeholder="내 위치 (다른 곳은 장소 검색)" autocomplete="off"><button class="sub sm" id="favFrom" title="출발지 즐겨찾기" hidden>☆</button></div>
     <div class="btns" style="flex-wrap:nowrap"><span class="tlabel e">도착</span><input id="tTo" placeholder="장소·주소 검색 (예: 대전역)" autocomplete="off"><button class="sub sm" id="favTo" title="도착지 즐겨찾기" hidden>☆</button></div>
     <div class="btns"><button id="tGo">길찾기</button><button class="sub" id="tSwap">⇅ 바꾸기</button></div>
     <div id="tRecent" class="chips"></div>
+    <div id="favList" class="chips"></div>
     <div id="tPick" class="muted" style="margin-top:6px" hidden></div>
     <div id="tPlaces"></div>
     <div id="tRes"></div>
   </div>
-  <div class="card"><h2><span>정류장 노선 · 도착 <span id="stopName" class="muted"></span></span><span><button class="sub sm" id="favStop" title="정류장 즐겨찾기" hidden>☆</button> <button class="sub sm" id="refresh" hidden>도착정보 새로고침</button></span></h2><div id="arrivals" class="muted">지도에서 정류장을 선택하세요.</div></div>
+  <div class="card"><h2><span>정류장 노선 · 도착 <span id="stopName" class="muted"></span></span><button class="sub sm" id="refresh" hidden>도착정보 새로고침</button></h2><div id="arrivals" class="muted">지도에서 정류장을 선택하세요.</div></div>
   <div class="card" id="stopsCard" hidden style="display:none"><h2><span id="stopsTitle">정류장 찾기</span></h2>
     <div class="btns" style="flex-wrap:nowrap">
       <input id="stopQ" placeholder="선택한 도시의 정류장 이름 또는 번호" autocomplete="off" style="margin:0">
@@ -619,7 +619,7 @@ function clearBus() {
 }
 async function showArrivals(stop) {
   if (curBus) clearBus();
-  curStop = stop; Fav.draw();
+  curStop = stop;
   track("stop", (stop.name || "") + " (" + (stop.city || "") + ")");
   if (stop.lat) MapView.highlight(stop);
   $("stopName").textContent = "· " + stop.name;
@@ -1115,11 +1115,10 @@ $("goReset").onclick = () => {
   MapView.closePopup(); MapView.clearSel(); Fav.draw();
 };
 
-// ===== 즐겨찾기: 정류장(도착정보 카드의 ☆)과 장소(출발/도착 옆 ☆). 이 기기 브라우저에만 저장 =====
+// ===== 즐겨찾기: 길찾기 장소만 (출발/도착 옆 ☆). 이 기기 브라우저에만 저장 =====
 const Fav = (() => {
-  const load = () => { try { return JSON.parse(localStorage.getItem("fav") || "[]"); } catch { return []; } };
-  const keyOf = f => f.t === "stop" ? "s" + f.id + "|" + f.city : "p" + f.name + "|" + (+f.lat).toFixed(5) + "," + (+f.lng).toFixed(5);
-  const stopFav = s => ({ t: "stop", id: s.id, name: s.name, city: s.city, lat: s.lat, lng: s.lng });
+  const load = () => { try { return JSON.parse(localStorage.getItem("fav") || "[]").filter(f => f.t === "place"); } catch { return []; } };
+  const keyOf = f => f.name + "|" + (+f.lat).toFixed(5) + "," + (+f.lng).toFixed(5);
   const placeFav = p => ({ t: "place", name: p.name, lat: p.lat, lng: p.lng });
   const has = f => load().some(x => keyOf(x) === keyOf(f));
   function toggle(f) {
@@ -1130,21 +1129,19 @@ const Fav = (() => {
   function star(id, f) { const b = $(id); b.hidden = !f; if (f) b.textContent = has(f) ? "★" : "☆"; }
   function draw() {
     const l = load(), box = $("favList");
-    box.innerHTML = l.length ? "" : '<span class="muted">정류장·장소 옆의 ☆를 눌러 저장하세요.</span>';
+    box.innerHTML = l.length ? '<span class="muted">★ 즐겨찾기:</span>' : '<span class="muted">출발·도착 옆 ☆를 누르면 즐겨찾기로 저장돼요.</span>';
     l.forEach(f => {
       const w = document.createElement("span"); w.style.cssText = "display:inline-flex;gap:2px";
-      const b = document.createElement("button"); b.className = "sub sm"; b.textContent = (f.t === "stop" ? "🚏 " : "📍 ") + f.name;
-      b.title = f.t === "stop" ? "도착정보 보기" : "출발 칸을 눌렀으면 출발지로, 아니면 도착지로";
-      b.onclick = () => f.t === "stop" ? showArrivals({ id: f.id, name: f.name, city: f.city, lat: f.lat, lng: f.lng }) : Trip.setPlace(Trip.takeTarget(), { name: f.name, lat: f.lat, lng: f.lng }, true);
+      const b = document.createElement("button"); b.className = "sub sm"; b.textContent = f.name;
+      b.title = "출발 칸을 눌렀으면 출발지로, 아니면 도착지로";
+      b.onclick = () => Trip.setPlace(Trip.takeTarget(), { name: f.name, lat: f.lat, lng: f.lng }, true);
       const x = document.createElement("button"); x.className = "sub sm"; x.textContent = "✕"; x.title = "삭제"; x.onclick = () => toggle(f);
       w.append(b, x); box.appendChild(w);
     });
     const ok = p => p && !p.me && p.lat != null;
-    star("favStop", curStop ? stopFav(curStop) : null);
     star("favFrom", ok(Trip.get("from")) ? placeFav(Trip.get("from")) : null);
     star("favTo", ok(Trip.get("to")) ? placeFav(Trip.get("to")) : null);
   }
-  $("favStop").onclick = () => curStop && toggle(stopFav(curStop));
   $("favFrom").onclick = () => toggle(placeFav(Trip.get("from")));
   $("favTo").onclick = () => toggle(placeFav(Trip.get("to")));
   draw();
